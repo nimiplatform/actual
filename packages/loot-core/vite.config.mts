@@ -54,6 +54,7 @@ function sqliteWasmAssets(): Plugin {
 // https://vitejs.dev/config/
 export default defineConfig(({ mode }) => {
   const isDev = mode === 'development';
+  const isNimiBuild = Boolean(process.env.NIMI_APP_CARRIER);
   const outDir = path.resolve(__dirname, 'lib-dist/browser');
 
   return {
@@ -106,7 +107,7 @@ export default defineConfig(({ mode }) => {
         },
         external: [],
       },
-      sourcemap: true,
+      sourcemap: !isNimiBuild,
       minify: isDev ? false : 'oxc',
     },
     define: {
@@ -137,7 +138,14 @@ export default defineConfig(({ mode }) => {
           global: true,
         },
       }),
-      visualizer({ template: 'raw-data', filename: `${outDir}/stats.json` }),
+      ...(isNimiBuild
+        ? []
+        : [
+            visualizer({
+              template: 'raw-data',
+              filename: `${outDir}/stats.json`,
+            }),
+          ]),
     ],
     optimizeDeps: {
       include: [

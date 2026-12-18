@@ -76,6 +76,8 @@ self.addEventListener('message', async event => {
         backend
           .initApp(isDev, self, {
             storageBackend,
+            publicUrl: msg.publicUrl,
+            defaultLocalOnly: !!msg.defaultLocalOnly,
             isSharedArrayBufferOverrideEnabled:
               !!msg.isSharedArrayBufferOverrideEnabled,
           })

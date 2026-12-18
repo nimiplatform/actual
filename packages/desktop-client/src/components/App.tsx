@@ -5,7 +5,7 @@ import { ErrorBoundary, useErrorBoundary } from 'react-error-boundary';
 import type { FallbackProps } from 'react-error-boundary';
 import { HotkeysProvider } from 'react-hotkeys-hook';
 import { useTranslation } from 'react-i18next';
-import { BrowserRouter } from 'react-router';
+import { BrowserRouter, HashRouter } from 'react-router';
 
 import { styles } from '@actual-app/components/styles';
 import { View } from '@actual-app/components/view';
@@ -46,6 +46,8 @@ import { ManagementApp } from './manager/ManagementApp';
 import { Modals } from './Modals';
 import { SidebarProvider } from './sidebar/SidebarProvider';
 import { UpdateNotification } from './UpdateNotification';
+import { NimiAssistantDrawer } from '../nimi/NimiAssistantDrawer';
+import { NimiSessionBridge } from '../nimi/NimiSessionBridge';
 
 function AppInner() {
   const [budgetId] = useMetadataPref('id');
@@ -207,9 +209,10 @@ export function App() {
   }, [hiddenScrollbars]);
 
   const [theme] = useTheme();
+  const Router = import.meta.env.VITE_NIMI_MODE === '1' ? HashRouter : BrowserRouter;
 
   return (
-    <BrowserRouter>
+    <Router>
       <ExposeNavigate />
       <AriaRouterProvider>
         <HotkeysProvider initiallyActiveScopes={['app']}>
@@ -246,6 +249,8 @@ export function App() {
                       <ErrorBoundary FallbackComponent={FatalError}>
                         <Modals />
                       </ErrorBoundary>
+                      <NimiSessionBridge />
+                      <NimiAssistantDrawer />
                       <UpdateNotification />
                     </View>
                   </View>
@@ -255,6 +260,6 @@ export function App() {
           </SpreadsheetProvider>
         </HotkeysProvider>
       </AriaRouterProvider>
-    </BrowserRouter>
+    </Router>
   );
 }

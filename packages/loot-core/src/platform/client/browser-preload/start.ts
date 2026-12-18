@@ -16,6 +16,11 @@ export type StartBackendInit = {
    * message because the coordinator replays it to every new leader.
    */
   storageBackend?: StorageBackend;
+  /**
+   * When true, initializes fresh browser sessions directly into local-only
+   * mode (`did-bootstrap = true`) when no remote sync server URL is configured.
+   */
+  defaultLocalOnly?: boolean;
 };
 
 export type StartBackendOptions = {

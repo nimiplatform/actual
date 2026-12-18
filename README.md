@@ -4,6 +4,8 @@
 
 ## Getting Started
 
+> **Nimi Platform Adaptation (`nimi` branch):** Adapted from upstream [actualbudget/actual](https://github.com/actualbudget/actual) (MIT license) at baseline commit `1de9968269ef8e667defaff15d1101dbbbfcdc53` (`1de9968`). Runs as a dual-carrier Nimi App (`managed-web` / `desktop-universal` and `web`) in Guest Preview local-first SQLite WASM mode (`io.github.nimiplatform.actual`, slug `actual`), with on-demand Nimi Runtime AI (`advisor`: `text.generate`, optional `ocr`: `document.ocr`) and explicit Nimi PC `.zip` budget archive backup/restore. See `NIMI_APP.md` and `NIMI_APP.zh.md` for user-facing guidance.
+
 Actual is a local-first personal finance tool. It is 100% free and open-source, written in NodeJS, it has a synchronization element so that all your changes can move between devices without any heavy lifting.
 
 If you are interested in contributing, or want to know how development works, see our [contributing](https://actualbudget.org/docs/contributing/) document we would love to have you.

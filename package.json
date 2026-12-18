@@ -1,6 +1,6 @@
 {
   "name": "actual",
-  "version": "0.0.1",
+  "version": "26.12.0",
   "private": true,
   "description": "A local-first personal finance system",
   "homepage": "https://github.com/actualbudget/actual/",
@@ -33,7 +33,14 @@
     "start:service-plugins": "yarn workspace plugins-service watch",
     "start:browser-frontend": "yarn workspace @actual-app/web start:browser",
     "start:storybook": "yarn workspace @actual-app/components start:storybook",
-    "build": "lage build",
+    "build": "pnpm --filter plugins-service run build && pnpm --filter @actual-app/web run build:nimi",
+    "build:web": "pnpm --filter plugins-service run build && pnpm --filter @actual-app/web run build:nimi-web",
+    "dev:web": "pnpm --filter @actual-app/web exec vite --mode nimi-web --host 127.0.0.1 --port 4414 --strictPort",
+    "test:app": "pnpm --filter @actual-app/web exec vitest run src/nimi",
+    "check": "nimi-app check",
+    "pack": "nimi-app pack",
+    "sync": "nimi-app sync",
+    "build:all": "lage build",
     "start:ios": "yarn build:browser --mobile && yarn workspace mobile-client start:ios",
     "start:android": "yarn build:browser --mobile && yarn workspace mobile-client start:android",
     "build:server": "yarn build:browser && yarn workspace @actual-app/sync-server build",
@@ -69,7 +76,13 @@
     "check:tsconfig-references": "workspaces-to-typescript-project-references --check",
     "sync:tsconfig-references": "workspaces-to-typescript-project-references",
     "prepare": "husky",
-    "postinstall": "lage cache --prune 14 || true"
+    "dev": "nimi-app dev --shell electron",
+    "dev:shell": "nimi-app dev",
+    "dev:renderer": "node packages/desktop-client/node_modules/vite/bin/vite.js packages/desktop-client --mode nimi-desktop --host 127.0.0.1 --port 4414 --strictPort"
+  },
+  "dependencies": {
+    "@nimiplatform/sdk": "^0.26.0",
+    "@nimiplatform/app-shell": "^0.26.0"
   },
   "devDependencies": {
     "@monorepo-utils/workspaces-to-typescript-project-references": "^2.11.0",
@@ -93,7 +106,9 @@
     "prompts": "^2.4.2",
     "tsrs": "^7.1.0-beta.tsrs3",
     "typescript": "^6.0.3",
-    "vitest": "^5.0.4"
+    "vitest": "^5.0.4",
+    "@nimiplatform/app-tools": "^0.17.0",
+    "@nimiplatform/nimi-coding": "^0.7.1"
   },
   "dependenciesMeta": {
     "argon2": {
@@ -118,16 +133,13 @@
   "optionalDependencies": {
     "glob-hasher-linux-arm64-gnu": "1.4.2"
   },
-  "resolutions": {
-    "serialize-javascript": "^7.0.5"
-  },
   "browserslist": [
     "electron >= 35.0",
     "defaults"
   ],
   "engines": {
     "node": ">=22.18.0",
-    "yarn": "^4.9.1"
+    "pnpm": ">=10.0.0"
   },
-  "packageManager": "yarn@4.19.0"
+  "packageManager": "pnpm@10.34.9"
 }

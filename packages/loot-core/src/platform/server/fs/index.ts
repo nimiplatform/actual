@@ -22,9 +22,10 @@ export {
 
 export async function init({
   storage = 'legacy',
-}: { storage?: StorageBackend } = {}) {
+  baseURL,
+}: { storage?: StorageBackend; baseURL?: string } = {}) {
   impl = storage === 'legacy' ? legacy : web;
-  await impl.init();
+  await impl.init({ baseURL });
 }
 
 export const _setDocumentDir = (dir: string) => impl._setDocumentDir(dir);

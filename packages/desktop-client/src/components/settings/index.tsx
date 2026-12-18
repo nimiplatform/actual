@@ -51,6 +51,7 @@ import { SidebarSettings } from './SidebarSettings';
 import { StorageBackendToggle } from './StorageBackendToggle';
 import { SyncSettings } from './SyncSettings';
 import { ThemeSettings } from './Themes';
+import { openNimiAssistant } from '../../nimi/session-state';
 
 function About() {
   const { t } = useTranslation();
@@ -321,6 +322,15 @@ export function GeneralSettings() {
       <SettingsGroup title={t('Data')}>
         {Platform.isElectron && <Backups />}
         <ExportBudget />
+        <SettingsRow
+          title="Nimi PC Budget Archives"
+          description="Save verified .zip archives of this budget to your Nimi PC managed storage or restore a saved backup explicitly."
+          control={
+            <Button onPress={() => openNimiAssistant('backups')}>
+              Open Nimi PC Backups
+            </Button>
+          }
+        />
       </SettingsGroup>
     </SettingsSections>
   );

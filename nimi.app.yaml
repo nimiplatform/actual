@@ -1,0 +1,58 @@
+schema_version: 2
+app_id: io.github.nimiplatform.actual
+profile: standalone
+manifest_role: submitted-input
+carriers:
+  - managed-web
+  - web
+locales:
+  en:
+    display_name: Actual Budget
+    summary: Local-first personal finance and envelope budgeting powered by SQLite WASM, with on-demand Nimi Runtime AI insights, receipt OCR, and Nimi PC backup archives.
+  zh:
+    display_name: Actual 预算记账
+    summary: 基于本地 SQLite WASM 的信封预算法与个人财务管理工具，按需集成 Nimi Runtime AI 消费洞察、票据识别与 Nimi PC 托管备份归档。
+surface_tone: auto
+access_mode: guest-preview
+public_slug: actual
+routing_mode: spa
+app_access:
+  - runtime.consume
+ai_slots:
+  - slot_id: advisor
+    capability_contract: text.generate
+    label: AI Budget & Spending Advisor
+    description: Analyzes user-approved monthly budget category summaries, suggests categories for uncategorized transactions, and parses pasted receipt or bank text into draft transactions.
+    required: true
+  - slot_id: ocr
+    capability_contract: document.ocr
+    label: Receipt Scanner (OCR)
+    description: Optional document OCR model that extracts merchant, date, and amount text from a local receipt image for explicit review before logging a transaction.
+    required: false
+remote_access:
+  mode: direct
+storage_policy:
+  kind: nimi-mediated-default
+build:
+  output_dir: dist/renderer
+  build_command: pnpm run build
+  test_command: pnpm run test:app
+  targets:
+    desktop-universal:
+      payload_path: dist/renderer
+      runtime_entry: payload/index.html
+      build_command: pnpm run build
+    web:
+      payload_path: dist-web
+      runtime_entry: payload/index.html
+      build_command: pnpm run build:web
+local_development:
+  electron:
+    renderer_origin: http://127.0.0.1:4414
+  web:
+    command: pnpm run dev:web
+    local_port: 4414
+metadata:
+  icon: assets/icon.png
+  homepage_url: https://github.com/nimiplatform/actual
+  support_url: https://github.com/nimiplatform/actual/issues

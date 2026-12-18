@@ -3,7 +3,6 @@ import {
   startBrowserBackend,
 } from '@actual-app/core/platform/client/browser-preload';
 import * as Platform from '@actual-app/core/shared/platform';
-import { registerSW } from 'virtual:pwa-register';
 
 // oxlint-disable-next-line typescript-paths/absolute-parent-import
 import packageJson from '../package.json';
@@ -58,18 +57,30 @@ const storageBackend = resolveStorageBackend();
 // (packages/loot-core/src/platform/client/browser-preload). We only hand it
 // the desktop-specific inputs: the worker asset URL, a SharedWorker factory,
 // and the init payload.
+const isNimiMode = import.meta.env.VITE_NIMI_MODE === '1';
+
+function resolveRuntimePublicUrl() {
+  try {
+    return new URL('./', document.baseURI).href.replace(/\/+$/, '');
+  } catch {
+    return import.meta.env.BASE_URL.replace(/\/+$/, '');
+  }
+}
+
 const worker = startBrowserBackend({
   backendWorkerUrl,
   initPayload: {
     version: ACTUAL_VERSION,
     isDev: IS_DEV,
-    publicUrl: import.meta.env.BASE_URL.slice(0, -1),
+    publicUrl: resolveRuntimePublicUrl(),
     hash: import.meta.env.REACT_APP_BACKEND_WORKER_HASH,
     storageBackend,
+    defaultLocalOnly: isNimiMode,
   },
   createSharedWorker: () =>
     new SharedBrowserServerWorker({ name: 'actual-backend' }),
   forceDirectWorker:
+    isNimiMode ||
     Platform.isPlaywright ||
     Platform.isIOS ||
     Platform.isAndroid ||
@@ -96,25 +107,10 @@ if (navigator.storage?.persist) {
 }
 
 let isUpdateReadyForDownload = false;
-let markUpdateReadyForDownload;
-const isUpdateReadyForDownloadPromise = new Promise(resolve => {
-  markUpdateReadyForDownload = () => {
-    isUpdateReadyForDownload = true;
-    resolve(true);
-  };
+const isUpdateReadyForDownloadPromise = new Promise(() => {
+  // Nimi builds disable Service Worker caching/updates; host updates come from Nimi Home.
 });
-// Skip SW registration in dev so stale cached assets don't override edits
-// between page loads, and in the native mobile apps, whose assets ship in the
-// app bundle and update via the app stores. Plugin code that needs a SW can
-// register one itself. Without a SW, applyAppUpdate() falls back to a plain
-// reload so callers don't hang on its never-resolving promise.
-const updateSW =
-  IS_DEV || Platform.isNativeMobileApp
-    ? () => window.location.reload()
-    : registerSW({
-        immediate: true,
-        onNeedRefresh: markUpdateReadyForDownload,
-      });
+const updateSW = () => window.location.reload();
 
 global.Actual = {
   IS_DEV,

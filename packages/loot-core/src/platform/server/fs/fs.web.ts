@@ -179,9 +179,10 @@ async function fetchBundled(url: string): Promise<Response> {
 
 // Register the bundled files (migrations, default database). They are
 // fetched when first read rather than all at startup.
-async function populateDefaultFilesystem() {
+async function populateDefaultFilesystem(baseURL?: string) {
+  const publicBase = baseURL || process.env.PUBLIC_URL || '/';
   const index = await (
-    await fetchBundled(process.env.PUBLIC_URL + 'data-file-index.txt')
+    await fetchBundled(publicBase + 'data-file-index.txt')
   ).text();
   const files = index
     .split('\n')
@@ -194,7 +195,7 @@ async function populateDefaultFilesystem() {
   for (const file of files) {
     // `.data` lets shipped JS files escape bundler import-analysis.
     const path = '/' + file.replace(/\.data$/, '');
-    const url = process.env.PUBLIC_URL + 'data/' + file;
+    const url = publicBase + 'data/' + file;
     lazyFiles.set(
       path,
       async () => new Uint8Array(await (await fetchBundled(url)).arrayBuffer()),
@@ -216,14 +217,14 @@ async function populateFileHierarchy() {
   }
 }
 
-export const init = async function () {
+export const init = async function ({ baseURL }: { baseURL?: string } = {}) {
   // When a user "uploads" a file, we just put it in memory in this
   // dir and the backend takes it from there
   memfs.mkdirp('/uploads');
   memfs.mkdirp('/documents');
 
   if (process.env.NODE_ENV !== 'test') {
-    await populateDefaultFilesystem();
+    await populateDefaultFilesystem(baseURL);
   }
 
   await populateFileHierarchy();

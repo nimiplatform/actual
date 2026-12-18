@@ -44,6 +44,7 @@ import { NotificationsButton } from './news/NotificationsButton';
 import { useServerURL } from './ServerContext';
 import { useSidebar } from './sidebar/SidebarProvider';
 import { ThemeSelector } from './ThemeSelector';
+import { openNimiAssistant } from '../nimi/session-state';
 
 function UncategorizedButton() {
   const count: number | null = useSheetValue(bindings.uncategorizedCount());
@@ -342,6 +343,15 @@ export function Titlebar({ style }: TitlebarProps) {
       <View style={{ flex: 1 }} />
       <SpaceBetween gap={10}>
         <UncategorizedButton />
+        <Button
+          variant="bare"
+          data-testid="titlebar-nimi-ai-button"
+          aria-label="Open Nimi AI Budget Assistant"
+          onPress={() => openNimiAssistant('insights')}
+          style={{ fontSize: 12.5, fontWeight: 600 }}
+        >
+          Nimi AI
+        </Button>
         {isDevelopmentEnvironment() && !isTestEnv && <ThemeSelector />}
         <PrivacyButton />
         <NotificationsButton />

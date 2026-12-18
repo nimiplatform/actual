@@ -290,9 +290,10 @@ async function _removeFile(filepath: string) {
 }
 
 // Load files from the server that should exist by default
-async function populateDefaultFilesystem() {
+async function populateDefaultFilesystem(baseURL?: string) {
+  const publicBase = baseURL || process.env.PUBLIC_URL || '/';
   const index = await (
-    await fetch(process.env.PUBLIC_URL + 'data-file-index.txt')
+    await fetch(publicBase + 'data-file-index.txt')
   ).text();
   const files = index
     .split('\n')
@@ -308,7 +309,7 @@ async function populateDefaultFilesystem() {
 
   await Promise.all(
     files.map(async file => {
-      const contents = await fetchFile(process.env.PUBLIC_URL + 'data/' + file);
+      const contents = await fetchFile(publicBase + 'data/' + file);
       // `.data` lets shipped JS files escape bundler import-analysis.
       await _writeFile('/' + file.replace(/\.data$/, ''), contents);
     }),
@@ -330,7 +331,7 @@ const populateFileHierarchy = async function () {
   }
 };
 
-export const init = async function () {
+export const init = async function ({ baseURL }: { baseURL?: string } = {}) {
   const Module = _getModule();
   FS = Module.FS;
 
@@ -361,7 +362,7 @@ export const init = async function () {
 
     FS.mount(BFS, {}, '/blocked');
 
-    await populateDefaultFilesystem();
+    await populateDefaultFilesystem(baseURL);
   }
 
   await populateFileHierarchy();

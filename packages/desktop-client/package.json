@@ -151,6 +151,8 @@
     "watch": "cross-env BROWSER=none yarn start",
     "build": "vite build",
     "build:browser": "vite build --mode=browser",
+    "build:nimi": "cross-env NIMI_APP_CARRIER=managed-web vite build --mode=nimi-desktop",
+    "build:nimi-web": "cross-env NIMI_APP_CARRIER=web vite build --mode=nimi-web",
     "build:mobile": "vite build --mode=mobile",
     "generate:i18n": "i18next-cli extract",
     "test": "vitest --run",
@@ -160,7 +162,12 @@
     "playwright": "playwright",
     "typecheck": "tsgo -b && tsc-strict --tsBuildInfoFile build/ts/.tsbuildinfo-strict"
   },
+  "dependencies": {
+    "@nimiplatform/app-shell": "^0.26.0",
+    "@nimiplatform/sdk": "^0.26.0"
+  },
   "devDependencies": {
+    "@nimiplatform/app-tools": "^0.17.0",
     "@actual-app/components": "workspace:*",
     "@actual-app/core": "workspace:*",
     "@babel/core": "^8.0.7",

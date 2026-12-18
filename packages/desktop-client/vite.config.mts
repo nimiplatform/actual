@@ -10,6 +10,7 @@ import {
   migrationsDir,
   sqlWasmPath,
 } from '@actual-app/core/default-filesystem';
+import { nimiAppVitePlugin } from '@nimiplatform/app-tools/vite';
 import babel from '@rolldown/plugin-babel';
 import inject from '@rollup/plugin-inject';
 import basicSsl from '@vitejs/plugin-basic-ssl';
@@ -35,8 +36,8 @@ const addWatchers = (): Plugin => ({
   configureServer(server) {
     server.watcher
       .add([
-        path.resolve('../loot-core/lib-dist/electron/*.js'),
-        path.resolve('../loot-core/lib-dist/browser/*.js'),
+        path.resolve(__dirname, '../loot-core/lib-dist/electron/*.js'),
+        path.resolve(__dirname, '../loot-core/lib-dist/browser/*.js'),
       ])
       .on('all', function () {
         for (const wsc of server.ws.clients) {
@@ -53,7 +54,7 @@ const injectPlugin = (options?: Parameters<typeof inject>[0]): Plugin => {
 
 // Inject build shims using the inject plugin
 const injectShims = (): Plugin[] => {
-  const buildShims = path.resolve('./src/build-shims.js');
+  const buildShims = path.resolve(__dirname, './src/build-shims.js');
 
   return [
     {
@@ -100,19 +101,10 @@ const serviceWorkerDir = path.resolve(__dirname, 'service-worker');
 
 const repoRoot = path.resolve(__dirname, '../..');
 
-// The repo pins the Yarn release it expects via `.yarnrc.yml`, so resolve that
-// path and launch it through Node directly. Spawning `yarn` by name does not
-// work on Windows, where it resolves to a `.cmd` shim that `spawn` cannot
-// execute without a shell.
-function resolveYarnCli(): string {
-  const yarnRc = readFileSync(path.resolve(repoRoot, '.yarnrc.yml'), 'utf8');
-  const yarnPath = /^yarnPath:\s*(.+?)\s*$/m.exec(yarnRc)?.[1];
-
-  if (!yarnPath) {
-    throw new Error('Could not resolve "yarnPath" from .yarnrc.yml');
-  }
-
-  return path.resolve(repoRoot, yarnPath);
+// Resolve Vite CLI directly via Node so loot-core watch builds run cleanly
+// under pnpm without depending on Yarn.
+function resolveViteCli(): string {
+  return path.resolve(repoRoot, 'node_modules/vite/bin/vite.js');
 }
 
 const WORKER_FILENAME_RE = /^kcab\.worker\.(.+)\.js$/;
@@ -180,12 +172,18 @@ async function stagePublicData(): Promise<void> {
 
 const lootCoreBackend = (): Plugin => ({
   name: 'loot-core-backend',
-  configureServer(server) {
+  async configureServer(server) {
+    // Ensure kcab.worker.dev.js and sqlite3.wasm exist before the first
+    // browser request arrives, then keep watching for incremental changes.
+    await build({
+      configFile: lootCoreConfig,
+      mode: 'development',
+      root: lootCoreRoot,
+    });
     const child: ChildProcess = spawn(
       process.execPath,
       [
-        resolveYarnCli(),
-        'vite',
+        resolveViteCli(),
         'build',
         '--config',
         lootCoreConfig,
@@ -259,12 +257,23 @@ const pluginsServiceAssets = (): Plugin => ({
 });
 
 export default defineConfig(async ({ mode, command }) => {
-  const env = loadEnv(mode, process.cwd(), '');
+  const env = loadEnv(mode, __dirname, '');
   const isVitest = process.env.VITEST === 'true';
-  const devHeaders = {
-    'Cross-Origin-Opener-Policy': 'same-origin',
-    'Cross-Origin-Embedder-Policy': 'require-corp',
-  };
+  const isWebCarrier =
+    mode === 'nimi-web' ||
+    mode === 'web' ||
+    mode === 'web-release' ||
+    process.env.NIMI_APP_CARRIER === 'web';
+  const isNimiMode =
+    isWebCarrier ||
+    mode === 'nimi-desktop' ||
+    Boolean(process.env.NIMI_APP_CARRIER);
+  const devHeaders = isNimiMode
+    ? undefined
+    : {
+        'Cross-Origin-Opener-Policy': 'same-origin',
+        'Cross-Origin-Embedder-Policy': 'require-corp',
+      };
 
   // Forward Netlify env variables
   if (process.env.REVIEW_ID) {
@@ -308,23 +317,34 @@ export default defineConfig(async ({ mode, command }) => {
     }
   }
 
-  const browserOpen = env.BROWSER_OPEN ? `//${env.BROWSER_OPEN}` : true;
+  const browserOpen = isNimiMode
+    ? false
+    : env.BROWSER_OPEN
+      ? `//${env.BROWSER_OPEN}`
+      : true;
+
+  const outDir = isNimiMode
+    ? path.resolve(repoRoot, isWebCarrier ? 'dist-web' : 'dist/renderer')
+    : mode === 'desktop'
+      ? 'build-electron'
+      : mode === 'mobile'
+        ? 'build-mobile'
+        : 'build';
 
   return {
-    base: '/',
-    envPrefix: 'REACT_APP_',
+    base: isNimiMode ? (command === 'build' ? './' : '/') : '/',
+    envPrefix: ['REACT_APP_', 'VITE_'],
+    define: {
+      'import.meta.env.VITE_NIMI_MODE': JSON.stringify(isNimiMode ? '1' : '0'),
+    },
     build: {
       minify: 'oxc',
       target: 'es2022',
-      sourcemap: true,
-      outDir:
-        mode === 'desktop'
-          ? 'build-electron'
-          : mode === 'mobile'
-            ? 'build-mobile'
-            : 'build',
+      sourcemap: !isNimiMode,
+      outDir,
+      emptyOutDir: true,
       assetsDir: 'static',
-      manifest: true,
+      manifest: !isNimiMode,
       assetsInlineLimit: 0,
       chunkSizeWarningLimit: 1500,
       rolldownOptions: {
@@ -353,14 +373,16 @@ export default defineConfig(async ({ mode, command }) => {
       },
     },
     server: {
-      host: true,
-      headers: devHeaders,
-      port: +env.PORT || 5173,
-      open: env.BROWSER
-        ? ['chrome', 'firefox', 'edge', 'browser', 'browserPrivate'].includes(
-            env.BROWSER,
-          )
-        : browserOpen,
+      host: isNimiMode ? '127.0.0.1' : true,
+      ...(devHeaders ? { headers: devHeaders } : {}),
+      port: +env.PORT || (isNimiMode ? 4414 : 5173),
+      open: isNimiMode
+        ? false
+        : env.BROWSER
+          ? ['chrome', 'firefox', 'edge', 'browser', 'browserPrivate'].includes(
+              env.BROWSER,
+            )
+          : browserOpen,
       watch: {
         disableGlobbing: false,
       },
@@ -370,15 +392,34 @@ export default defineConfig(async ({ mode, command }) => {
       ...(mode === 'mobile' && {
         conditions: ['mobile', 'module', 'browser', 'default'],
       }),
-      ...(mode !== 'browser' &&
-        mode !== 'mobile' && {
-          conditions: ['electron-renderer', 'module', 'browser', 'default'],
-        }),
+      // Only Actual's legacy Electron desktop mode uses electron-renderer;
+      // browser and Nimi managed-web/web carriers run SQLite WASM in browser mode.
+      ...(mode === 'desktop' && {
+        conditions: ['electron-renderer', 'module', 'browser', 'default'],
+      }),
+      ...(isNimiMode && {
+        conditions: ['module', 'browser', 'default'],
+        alias: {
+          '@actual-app/core/platform/client/connection': path.resolve(
+            lootCoreRoot,
+            'src/platform/client/connection/index.ts',
+          ),
+          '#platform/client/connection': path.resolve(
+            lootCoreRoot,
+            'src/platform/client/connection/index.ts',
+          ),
+        },
+      }),
       tsconfigPaths: true,
     },
     plugins: [
-      // electron (desktop) builds do not support PWA
-      mode === 'desktop'
+      !isVitest &&
+        nimiAppVitePlugin({
+          root: repoRoot,
+          ...(isWebCarrier ? { env: { NIMI_APP_CARRIER: 'web' } } : {}),
+        }),
+      // Nimi managed-web/web and legacy Electron desktop builds do not register a PWA Service Worker.
+      mode === 'desktop' || isNimiMode
         ? undefined
         : VitePWA({
             registerType: 'prompt',
@@ -442,10 +483,11 @@ export default defineConfig(async ({ mode, command }) => {
         // n.b. Must be a string to ensure plugin resolution order. See https://github.com/actualbudget/actual/pull/5853
         presets: [reactCompilerPreset()],
       }),
-      visualizer({
-        template: 'raw-data',
-        filename: 'build-stats/web-stats.json',
-      }),
+      !isNimiMode &&
+        visualizer({
+          template: 'raw-data',
+          filename: 'build-stats/web-stats.json',
+        }),
       !!env.HTTPS && basicSsl(),
     ],
     test: {

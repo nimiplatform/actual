@@ -19,6 +19,7 @@ import { useNavigate } from '#hooks/useNavigate';
 import { useReducedMotion } from '#hooks/useReducedMotion';
 import { pushModal } from '#modals/modalsSlice';
 import { useDispatch } from '#redux';
+import { openNimiAssistant } from '../../nimi/session-state';
 
 const fadeInUp = keyframes({
   from: { opacity: 0, transform: 'translateY(12px)' },
@@ -129,6 +130,13 @@ export function WelcomeScreen() {
           onPress={() => dispatch(createBudget({ testMode: true }))}
         >
           <Trans>Try the demo</Trans>
+        </Button>
+        <Button
+          style={buttonStyle}
+          data-testid="welcome-restore-nimi-pc"
+          onPress={() => openNimiAssistant('backups')}
+        >
+          Restore from Nimi PC
         </Button>
         {!serverURL && (
           <Button

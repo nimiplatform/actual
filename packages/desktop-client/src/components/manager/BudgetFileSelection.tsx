@@ -55,6 +55,7 @@ import { useSyncServerStatus } from '#hooks/useSyncServerStatus';
 import { pushModal } from '#modals/modalsSlice';
 import { useDispatch, useSelector } from '#redux';
 import { getUserData } from '#users/usersSlice';
+import { openNimiAssistant } from '../../nimi/session-state';
 
 function getFileDescription(file: File, t: (key: string) => string) {
   if (file.state === 'unknown') {
@@ -679,6 +680,17 @@ export function BudgetFileSelection({
             minHeight: 39,
           }}
         >
+          <Button
+            variant="bare"
+            style={{
+              ...narrowButtonStyle,
+              marginLeft: 10,
+              color: theme.pageTextLight,
+            }}
+            onPress={() => openNimiAssistant('backups')}
+          >
+            Nimi PC Backups
+          </Button>
           <Button
             variant="bare"
             style={{

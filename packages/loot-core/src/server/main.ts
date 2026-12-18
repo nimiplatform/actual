@@ -220,12 +220,22 @@ export async function initApp(
   {
     storageBackend = 'legacy',
     isSharedArrayBufferOverrideEnabled = false,
+    publicUrl,
+    defaultLocalOnly = false,
   }: {
     storageBackend?: StorageBackend;
     isSharedArrayBufferOverrideEnabled?: boolean;
+    publicUrl?: string;
+    defaultLocalOnly?: boolean;
   } = {},
 ) {
-  const storage = await sqlite.init({ storage: storageBackend });
+  const normalizedBaseURL = publicUrl
+    ? `${publicUrl.replace(/\/+$/, '')}/`
+    : undefined;
+  const storage = await sqlite.init({
+    storage: storageBackend,
+    baseURL: normalizedBaseURL,
+  });
   // Only the legacy engine (absurd-sql) needs SharedArrayBuffer, and
   // whether it runs is known only now: data already moved to the new
   // storage wins over the flag
@@ -237,7 +247,7 @@ export async function initApp(
     throw new Error('shared-array-buffer-missing');
   }
   asyncStorage.init();
-  await fs.init({ storage });
+  await fs.init({ storage, baseURL: normalizedBaseURL });
   await setupDocumentsDir();
 
   const keysStr = await asyncStorage.getItem('encrypt-keys');
@@ -261,6 +271,9 @@ export async function initApp(
 
   if (!url) {
     await asyncStorage.removeItem('user-token');
+    if (defaultLocalOnly && !(await asyncStorage.getItem('did-bootstrap'))) {
+      await asyncStorage.setItem('did-bootstrap', true);
+    }
   }
   setServer(url);
 

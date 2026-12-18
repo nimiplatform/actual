@@ -126,3 +126,15 @@ actual.config.js
 
 # Mac App Store provisioning profiles, downloaded per machine
 packages/desktop-electron/mas/*.provisionprofile
+
+# Nimi build outputs and local verification artifacts
+/dist/
+/dist-web/
+/.nimi/local/
+packages/desktop-client/public/data/
+packages/desktop-client/public/data-file-index.txt
+packages/desktop-client/public/sql-wasm.wasm
+!packages/desktop-client/src/nimi/custom-elements.d.ts
+
+**/.vite/
+
