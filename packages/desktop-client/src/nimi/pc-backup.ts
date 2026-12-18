@@ -2,9 +2,10 @@ import type {
   NimiAppScope,
   NimiRequireRuntimeBlockedResult,
 } from '@nimiplatform/app-shell';
-import type {
-  NimiLocalAppAssetRecord,
-  NimiLocalAppAssetsClient,
+import {
+  isNimiStorageNotFoundError,
+  type NimiLocalAppAssetRecord,
+  type NimiLocalAppAssetsClient,
 } from '@nimiplatform/sdk/app';
 import type { JsonValue } from '@nimiplatform/sdk/types';
 
@@ -56,28 +57,6 @@ export async function computePrefixedSha256(bytes: Uint8Array): Promise<string> 
     .map(byte => byte.toString(16).padStart(2, '0'))
     .join('');
   return `sha256:${hex}`;
-}
-
-function isNotFoundError(error: unknown): boolean {
-  if (!error || typeof error !== 'object') {
-    return false;
-  }
-  const record = error as {
-    code?: unknown;
-    reasonCode?: unknown;
-    status?: unknown;
-    message?: unknown;
-  };
-  const combined =
-    `${String(record.code ?? '')} ${String(record.reasonCode ?? '')} ${String(record.message ?? '')}`.toLowerCase();
-  return (
-    record.status === 404 ||
-    combined.includes('not-found') ||
-    combined.includes('not_found') ||
-    combined.includes('not found') ||
-    combined.includes('enoent') ||
-    combined.includes('missing')
-  );
 }
 
 function createBackupId(): string {
@@ -179,7 +158,7 @@ async function readIndexFromStorage(
     const doc = await storage.readJson(NIMI_BACKUPS_INDEX_PATH);
     return parseBackupsIndex(doc.value);
   } catch (error) {
-    if (isNotFoundError(error)) {
+    if (isNimiStorageNotFoundError(error)) {
       return [];
     }
     throw error;
@@ -410,7 +389,7 @@ export async function deleteBudgetBackupFromNimiPC(
     try {
       await storage.assets.remove(meta.assetPath);
     } catch (error) {
-      if (!isNotFoundError(error)) {
+      if (!isNimiStorageNotFoundError(error)) {
         throw error;
       }
     }

@@ -1,15 +1,14 @@
 import {
   getNimiShell,
   isNimiConnectionRequiredResult,
+  isNimiSlotReady,
   NIMI_CONNECTION_REQUIRED_REASON_CODE,
   requireNimiRuntime,
   waitForNimiShell,
 } from '@nimiplatform/app-shell';
 import type {
   NimiAppScope,
-  NimiRequireRuntimeBlockedResult,
   NimiRequireRuntimeOptions,
-  NimiRequireRuntimeReason,
   NimiRequireRuntimeResult,
   NimiShellElement,
 } from '@nimiplatform/app-shell';
@@ -76,21 +75,15 @@ export async function guardNimiRuntime(
   return fn(options);
 }
 
-export { isNimiConnectionRequiredResult, NIMI_CONNECTION_REQUIRED_REASON_CODE };
+export {
+  isNimiConnectionRequiredResult,
+  isNimiSlotReady,
+  NIMI_CONNECTION_REQUIRED_REASON_CODE,
+};
 
-export function formatNimiBlockedReason(
-  result: NimiRequireRuntimeBlockedResult,
-  feature: string,
-): string {
-  const reason: NimiRequireRuntimeReason = result.reason;
-  if (reason === 'slot-unconfigured' || reason === 'slot-blocked') {
-    const slotLabel = result.slotId ?? NIMI_SLOT_ADVISOR;
-    return `Select a model for the "${slotLabel}" slot in Nimi Center to run ${feature}.`;
-  }
-  if (reason === 'revoked') {
-    return `Nimi PC access was revoked or paused. Reconnect in Nimi Center to run ${feature}.`;
-  }
-  return `Connect your Nimi PC in Nimi Center to use ${feature}.`;
+export function isNimiSlotConfigured(slotId: NimiSlotId): boolean {
+  const slot = getActiveNimiShell()?.getSlotState(slotId);
+  return isNimiSlotReady(slot);
 }
 
 type ActiveCancelFn = () => void;

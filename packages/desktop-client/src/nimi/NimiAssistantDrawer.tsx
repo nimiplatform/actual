@@ -42,7 +42,6 @@ import {
 import { runReceiptOcr, type ReceiptOcrProgress } from './receipt-ocr';
 import {
   closeNimiAssistant,
-  dismissGuestBackupPrompt,
   setNimiAssistantTab,
   setNimiSessionState,
   useNimiSessionState,
@@ -609,7 +608,6 @@ export function NimiAssistantDrawer() {
         connected: true,
         backups: savedResult.data.backups,
         lastConfirmedBackupAt: savedResult.data.saved.updatedAt,
-        guestBackupPromptVisible: false,
         backupsError: null,
       }));
       setBackupStatusMessage(
@@ -1451,45 +1449,6 @@ export function NimiAssistantDrawer() {
               </Text>
             </View>
 
-            {/* Explicit guest-draft isolation prompt */}
-            {session.guestBackupPromptVisible && isBudgetOpen && (
-              <View
-                data-testid="nimi-guest-backup-prompt"
-                style={{
-                  padding: 10,
-                  borderRadius: 6,
-                  border: `1px solid ${theme.buttonPrimaryBackground}`,
-                  backgroundColor: theme.tableRowBackgroundHover,
-                  gap: 8,
-                  fontSize: 12,
-                }}
-              >
-                <Text style={{ fontWeight: 600 }}>
-                  Keep your local budget backed up on Nimi PC?
-                </Text>
-                <Text style={{ color: theme.pageTextSubdued }}>
-                  Connecting Nimi PC never merges or uploads local guest budgets
-                  automatically. Save a verified archive of{' '}
-                  <strong>{budgetName || 'your budget'}</strong> now if desired.
-                </Text>
-                <View style={{ flexDirection: 'row', gap: 8 }}>
-                  <ButtonWithLoading
-                    variant="primary"
-                    isLoading={backupBusy}
-                    onPress={() => void handleSaveBackupToNimiPC()}
-                  >
-                    Save Backup Now
-                  </ButtonWithLoading>
-                  <Button
-                    variant="bare"
-                    onPress={() => dismissGuestBackupPrompt()}
-                  >
-                    Not Now
-                  </Button>
-                </View>
-              </View>
-            )}
-
             {/* Save active budget backup */}
             {isBudgetOpen && (
               <View
@@ -1564,7 +1523,7 @@ export function NimiAssistantDrawer() {
               <Text style={{ fontSize: 12.5, color: theme.pageTextSubdued }}>
                 {session.connected
                   ? 'No budget backups stored on Nimi PC yet.'
-                  : 'Connect Nimi PC (click Refresh List or Save Backup) to view saved budget archives.'}
+                  : 'Click Refresh List to load saved Nimi PC archives, or save your active budget above.'}
               </Text>
             ) : (
               <View style={{ gap: 8 }}>

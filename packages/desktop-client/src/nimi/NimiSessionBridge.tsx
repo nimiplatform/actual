@@ -1,14 +1,12 @@
-import { useEffect, useRef } from 'react';
+import { useEffect } from 'react';
 
 import type { NimiShellElement, NimiShellEvents } from '@nimiplatform/app-shell';
 
-import { useMetadataPref } from '#hooks/useMetadataPref';
-import { useSelector } from '#redux';
-
 import { waitForActiveNimiShell } from './runtime';
 import {
-  clearNimiSessionOnDisconnect,
+  clearNimiPrivateCacheOnSignOut,
   handleNimiScopeChange,
+  handleTransientNimiDisconnect,
 } from './session-state';
 
 /**
@@ -17,37 +15,26 @@ import {
  *
  * - Never calls `requireNimiRuntime({ silent: false })` or opens Nimi Center on
  *   page load (preserves instant Guest Preview cold boot).
- * - Syncs passive scope availability and immediately purges cached Nimi PC
- *   backups + aborts in-flight AI/OCR tasks on disconnect, sign-out, or
- *   revocation.
+ * - Never touches Actual's local SQLite WASM budget state, open ledger, or
+ *   local drafts on any Nimi lifecycle transition.
+ * - On transient disconnects (`retained: true` / `transient-disconnect`), only
+ *   aborts in-flight AI/OCR tasks.
+ * - On explicit sign-out, revocation, or `retained === false`, aborts in-flight
+ *   tasks and purges private in-memory Nimi PC backup metadata caches.
  */
 export function NimiSessionBridge() {
-  const [activeBudgetId] = useMetadataPref('id');
-  const allFiles = useSelector(state => state.budgetfiles.allFiles);
-
-  const hasLocalBudgetsRef = useRef(false);
-  const hasLocalBudgetsNow = Boolean(
-    activeBudgetId || (allFiles && allFiles.length > 0),
-  );
-  useEffect(() => {
-    hasLocalBudgetsRef.current = hasLocalBudgetsNow;
-  }, [hasLocalBudgetsNow]);
-
   useEffect(() => {
     let disposed = false;
     let boundShell: NimiShellElement | null = null;
-
-    const hasLocalBudgets = () => hasLocalBudgetsRef.current;
 
     const onScopeChange = (event: NimiShellEvents['nimi:scope-change']) => {
       if (disposed) {
         return;
       }
-      void handleNimiScopeChange(
-        event.detail.scope,
-        event.detail.viewKey,
-        hasLocalBudgets,
-      );
+      void handleNimiScopeChange(event.detail.scope, event.detail.viewKey, {
+        retained: event.detail.retained,
+        reason: event.detail.reason,
+      });
     };
 
     const onReady = (event: NimiShellEvents['nimi:ready']) => {
@@ -56,26 +43,29 @@ export function NimiSessionBridge() {
       }
       const shell = event.detail.shell;
       if (shell.scope) {
-        void handleNimiScopeChange(
-          shell.scope,
-          shell.scope.viewKey,
-          hasLocalBudgets,
-        );
+        void handleNimiScopeChange(shell.scope, shell.scope.viewKey, {
+          retained: true,
+          reason: 'connected',
+        });
       }
     };
 
-    const onDisconnected = () => {
+    const onDisconnected = (event: NimiShellEvents['nimi:disconnected']) => {
       if (disposed) {
         return;
       }
-      clearNimiSessionOnDisconnect();
+      if (event.detail?.retained === false) {
+        clearNimiPrivateCacheOnSignOut();
+      } else {
+        handleTransientNimiDisconnect();
+      }
     };
 
     const onRevoked = () => {
       if (disposed) {
         return;
       }
-      clearNimiSessionOnDisconnect();
+      clearNimiPrivateCacheOnSignOut();
     };
 
     void waitForActiveNimiShell(8000).then(shell => {
@@ -90,11 +80,10 @@ export function NimiSessionBridge() {
 
       // Passive hydration only if the shell already holds an active scope.
       if (shell.scope) {
-        void handleNimiScopeChange(
-          shell.scope,
-          shell.scope.viewKey,
-          hasLocalBudgets,
-        );
+        void handleNimiScopeChange(shell.scope, shell.scope.viewKey, {
+          retained: true,
+          reason: 'connected',
+        });
       }
     });
 

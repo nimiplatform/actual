@@ -5,8 +5,11 @@ import type {
   NimiRequireRuntimeBlockedResult,
   NimiRequireRuntimeOptions,
   NimiShellElement,
+  NimiShellSlotState,
 } from '@nimiplatform/app-shell';
 import {
+  isNimiConnectionRequiredResult,
+  isNimiSlotReady,
   NIMI_CONNECTION_REQUIRED_REASON_CODE,
   type NimiRequireRuntimeResult,
 } from '@nimiplatform/app-shell';
@@ -17,7 +20,7 @@ import type {
   NimiLocalAppScenarioJobEvent,
   NimiLocalAppTextTurnEvent,
 } from '@nimiplatform/sdk/app';
-import { render, cleanup } from '@testing-library/react';
+import { act, cleanup, render } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
@@ -30,23 +33,28 @@ import {
   formatBudgetSummaryForAdvisor,
   type MonthlyBudgetContextSnapshot,
 } from '../budget-context';
+import { NimiSessionBridge } from '../NimiSessionBridge';
 import {
   computePrefixedSha256,
   deleteBudgetBackupFromNimiPC,
   downloadBudgetBackupFromNimiPC,
+  listNimiBackupsOnDemand,
+  listNimiBackupsPassive,
   NIMI_BACKUPS_INDEX_PATH,
   saveBudgetBackupToNimiPC,
 } from '../pc-backup';
 import { reconstructOcrText, runReceiptOcr } from '../receipt-ocr';
 import {
+  isNimiSlotConfigured,
   nimiActiveTasks,
   setNimiRuntimeOverride,
   setNimiShellOverride,
 } from '../runtime';
 import {
-  clearNimiSessionOnDisconnect,
+  clearNimiPrivateCacheOnSignOut,
   getNimiSessionState,
   handleNimiScopeChange,
+  isTransientScopeLoss,
   resetNimiSessionForTests,
 } from '../session-state';
 
@@ -129,8 +137,12 @@ function createMemoryStorage() {
     client: {
       readJson: vi.fn(async (relativePath: string) => {
         if (!jsonDocs.has(relativePath)) {
-          const err = new Error('Not found') as Error & { status?: number };
-          err.status = 404;
+          const err = new Error('Storage entry not found') as Error & {
+            code?: string;
+            reasonCode?: string;
+          };
+          err.code = 'not-found';
+          err.reasonCode = 'APP_STORAGE_ENTRY_NOT_FOUND';
           throw err;
         }
         return { relativePath, value: jsonDocs.get(relativePath) };
@@ -190,8 +202,12 @@ function createMemoryStorage() {
         read: vi.fn(async ({ relativePath }: { relativePath: string }) => {
           const stored = assets.get(relativePath);
           if (!stored) {
-            const err = new Error('Not found') as Error & { status?: number };
-            err.status = 404;
+            const err = new Error('Storage asset not found') as Error & {
+              code?: string;
+              reasonCode?: string;
+            };
+            err.code = 'not-found';
+            err.reasonCode = 'APP_STORAGE_ENTRY_NOT_FOUND';
             throw err;
           }
           return {
@@ -419,7 +435,7 @@ afterEach(() => {
   resetNimiSessionForTests();
 });
 
-describe('Nimi Guest Preview passive startup & isolation', () => {
+describe('Nimi Guest Preview passive startup & transient disconnect safety', () => {
   it('stays completely silent when shell is disconnected (never invokes requireNimiRuntime or openCenter)', async () => {
     const requireSpy = vi.fn<
       (options?: NimiRequireRuntimeOptions) => Promise<NimiRequireRuntimeResult>
@@ -433,16 +449,18 @@ describe('Nimi Guest Preview passive startup & isolation', () => {
     }) as unknown as NimiShellElement;
     setNimiShellOverride(fakeShell);
 
-    // Simulate passive scope hydration when disconnected
-    await handleNimiScopeChange(null, null, () => true);
+    render(<NimiSessionBridge />);
+    await act(async () => {
+      await Promise.resolve();
+    });
 
     expect(requireSpy).not.toHaveBeenCalled();
     expect(openCenterSpy).not.toHaveBeenCalled();
     expect(getNimiSessionState().connected).toBe(false);
-    expect(getNimiSessionState().guestBackupPromptVisible).toBe(false);
+    expect(getNimiSessionState().assistantOpen).toBe(false);
   });
 
-  it('prompts once explicitly on connect with local budgets and purges caches + aborts in-flight tasks on disconnect/revocation', async () => {
+  it('preserves backup metadata cache and only aborts active AI tasks on transient disconnect (retained: true / transient-disconnect)', async () => {
     const storage = createMemoryStorage();
     const { scope } = createMockScope({ viewKey: 'acct:alice', storage });
     setNimiRuntimeOverride(async () => ({ ok: true, scope }));
@@ -456,27 +474,188 @@ describe('Nimi Guest Preview passive startup & isolation', () => {
     });
     expect(saved.ok).toBe(true);
 
-    // Connect with existing local budgets -> shows explicit prompt, never uploads silently
-    await handleNimiScopeChange(scope, 'acct:alice', () => true);
+    const fakeShell = Object.assign(new EventTarget(), {
+      scope,
+      openCenter: vi.fn(),
+    }) as unknown as NimiShellElement;
+    setNimiShellOverride(fakeShell);
+
+    render(<NimiSessionBridge />);
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
     const connectedState = getNimiSessionState();
     expect(connectedState.connected).toBe(true);
-    expect(connectedState.guestBackupPromptVisible).toBe(true);
+    expect(connectedState.viewKey).toBe('acct:alice');
     expect(connectedState.backups).toHaveLength(1);
     expect(connectedState.backups[0].budgetName).toBe('Household Budget');
 
-    // Register an active AI task, then simulate sign-out / revocation
+    // Register an active AI task, then simulate transient disconnect
     const abortSpy = vi.fn();
     nimiActiveTasks.register(abortSpy);
-    clearNimiSessionOnDisconnect();
+
+    await act(async () => {
+      fakeShell.dispatchEvent(
+        new CustomEvent('nimi:scope-change', {
+          detail: {
+            scope: null,
+            viewKey: 'acct:alice',
+            retained: true,
+            reason: 'transient-disconnect',
+          },
+        }),
+      );
+      await Promise.resolve();
+    });
 
     expect(abortSpy).toHaveBeenCalledTimes(1);
     expect(nimiActiveTasks.size).toBe(0);
-    const afterDisconnect = getNimiSessionState();
-    expect(afterDisconnect.connected).toBe(false);
-    expect(afterDisconnect.viewKey).toBeNull();
-    expect(afterDisconnect.backups).toEqual([]);
-    expect(afterDisconnect.lastConfirmedBackupAt).toBeNull();
-    expect(afterDisconnect.guestBackupPromptVisible).toBe(false);
+
+    // Retained session state MUST stay intact across transient disconnect
+    const afterTransient = getNimiSessionState();
+    expect(afterTransient.connected).toBe(false);
+    expect(afterTransient.viewKey).toBe('acct:alice');
+    expect(afterTransient.backups).toHaveLength(1);
+    expect(afterTransient.backups[0].budgetName).toBe('Household Budget');
+
+    // nimi:disconnected with retained: true also preserves retained state
+    const secondAbort = vi.fn();
+    nimiActiveTasks.register(secondAbort);
+    await act(async () => {
+      fakeShell.dispatchEvent(
+        new CustomEvent('nimi:disconnected', {
+          detail: { manual: false, retained: true },
+        }),
+      );
+      await Promise.resolve();
+    });
+    expect(secondAbort).toHaveBeenCalledTimes(1);
+    expect(getNimiSessionState().backups).toHaveLength(1);
+  });
+
+  it('clears private in-memory Nimi PC backup cache and aborts tasks on explicit signed-out, revoked, or retained: false', async () => {
+    const storage = createMemoryStorage();
+    const { scope } = createMockScope({ viewKey: 'acct:alice', storage });
+    setNimiRuntimeOverride(async () => ({ ok: true, scope }));
+
+    const zipBytes = new TextEncoder().encode('PK-fake-actual-budget-zip');
+    await saveBudgetBackupToNimiPC({
+      budgetId: 'budget-1',
+      budgetName: 'Household Budget',
+      zipBytes,
+    });
+
+    const fakeShell = Object.assign(new EventTarget(), {
+      scope,
+      openCenter: vi.fn(),
+    }) as unknown as NimiShellElement;
+    setNimiShellOverride(fakeShell);
+
+    render(<NimiSessionBridge />);
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(getNimiSessionState().backups).toHaveLength(1);
+
+    // Explicit signed-out scope-change purges private Nimi PC cache
+    const abortOnSignOut = vi.fn();
+    nimiActiveTasks.register(abortOnSignOut);
+    await act(async () => {
+      fakeShell.dispatchEvent(
+        new CustomEvent('nimi:scope-change', {
+          detail: {
+            scope: null,
+            viewKey: null,
+            retained: false,
+            reason: 'signed-out',
+          },
+        }),
+      );
+      await Promise.resolve();
+    });
+
+    expect(abortOnSignOut).toHaveBeenCalledTimes(1);
+    expect(nimiActiveTasks.size).toBe(0);
+    const afterSignOut = getNimiSessionState();
+    expect(afterSignOut.connected).toBe(false);
+    expect(afterSignOut.viewKey).toBeNull();
+    expect(afterSignOut.backups).toEqual([]);
+    expect(afterSignOut.lastConfirmedBackupAt).toBeNull();
+
+    // Reconnect then trigger nimi:revoked -> also clears private cache
+    await handleNimiScopeChange(scope, 'acct:alice', {
+      retained: true,
+      reason: 'connected',
+    });
+    expect(getNimiSessionState().backups).toHaveLength(1);
+
+    const abortOnRevoke = vi.fn();
+    nimiActiveTasks.register(abortOnRevoke);
+    await act(async () => {
+      fakeShell.dispatchEvent(
+        new CustomEvent('nimi:revoked', {
+          detail: { reasonCode: 'SESSION_REVOKED' },
+        }),
+      );
+      await Promise.resolve();
+    });
+
+    expect(abortOnRevoke).toHaveBeenCalledTimes(1);
+    expect(getNimiSessionState().connected).toBe(false);
+    expect(getNimiSessionState().viewKey).toBeNull();
+    expect(getNimiSessionState().backups).toEqual([]);
+
+    // Direct predicate checks for scope-loss classification
+    expect(
+      isTransientScopeLoss({ retained: true, reason: 'transient-disconnect' }),
+    ).toBe(true);
+    expect(
+      isTransientScopeLoss({ retained: false, reason: 'signed-out' }),
+    ).toBe(false);
+    expect(
+      isTransientScopeLoss({ retained: false, reason: 'revoked' }),
+    ).toBe(false);
+    expect(
+      isTransientScopeLoss({ retained: true, reason: 'signed-out' }),
+    ).toBe(false);
+    clearNimiPrivateCacheOnSignOut();
+  });
+
+  it('uses official isNimiSlotReady helper for slot readiness checks', () => {
+    const readySlot: NimiShellSlotState = {
+      slotId: 'advisor',
+      capabilityContract: 'text.generate',
+      label: 'AI Budget & Spending Advisor',
+      modelName: 'gpt-4o-mini',
+      source: 'cloud',
+      posture: 'cloud-configured',
+      ready: true,
+    };
+    const unsetSlot: NimiShellSlotState = {
+      slotId: 'ocr',
+      capabilityContract: 'document.ocr',
+      label: 'Receipt Scanner (OCR)',
+      modelName: '',
+      source: 'unset',
+      posture: 'unset',
+      ready: false,
+    };
+
+    const fakeShell = Object.assign(new EventTarget(), {
+      scope: null,
+      getSlotState: (slotId: string) =>
+        slotId === 'advisor' ? readySlot : unsetSlot,
+    }) as unknown as NimiShellElement;
+    setNimiShellOverride(fakeShell);
+
+    expect(isNimiSlotReady(readySlot)).toBe(true);
+    expect(isNimiSlotReady(unsetSlot)).toBe(false);
+    expect(isNimiSlotReady(null)).toBe(false);
+    expect(isNimiSlotConfigured('advisor')).toBe(true);
+    expect(isNimiSlotConfigured('ocr')).toBe(false);
   });
 });
 
@@ -775,6 +954,76 @@ describe('Nimi PC Budget Archive Backups (storage.assets + SHA-256 integrity)', 
       expect(deleted.data).toHaveLength(0);
     }
     expect(storage.assets.has(meta.assetPath)).toBe(false);
+  });
+
+  it('uses official isNimiStorageNotFoundError for Electron and gRPC not-found shapes and rethrows real errors', async () => {
+    // 1. Electron BridgeError shape ({ code: 'not-found' })
+    const electronNotFoundStorage = createMemoryStorage();
+    electronNotFoundStorage.client.readJson = vi.fn(async () => {
+      const err = new Error('missing file') as Error & { code?: string };
+      err.code = 'not-found';
+      throw err;
+    });
+    const electronScope = createMockScope({
+      storage: electronNotFoundStorage,
+    }).scope;
+    await expect(listNimiBackupsPassive(electronScope)).resolves.toEqual([]);
+
+    // 2. Remote / gRPC shape ({ reasonCode: 'APP_STORAGE_ENTRY_NOT_FOUND' })
+    const grpcNotFoundStorage = createMemoryStorage();
+    grpcNotFoundStorage.client.readJson = vi.fn(async () => {
+      const err = new Error('rpc failed') as Error & { reasonCode?: string };
+      err.reasonCode = 'APP_STORAGE_ENTRY_NOT_FOUND';
+      throw err;
+    });
+    const grpcScope = createMockScope({
+      storage: grpcNotFoundStorage,
+    }).scope;
+    await expect(listNimiBackupsPassive(grpcScope)).resolves.toEqual([]);
+
+    // 3. Non-not-found errors MUST NOT be swallowed
+    const permissionDeniedStorage = createMemoryStorage();
+    permissionDeniedStorage.client.readJson = vi.fn(async () => {
+      const err = new Error('Access denied') as Error & {
+        reasonCode?: string;
+      };
+      err.reasonCode = 'APP_STORAGE_PERMISSION_DENIED';
+      throw err;
+    });
+    const deniedScope = createMockScope({
+      storage: permissionDeniedStorage,
+    }).scope;
+    await expect(listNimiBackupsPassive(deniedScope)).rejects.toThrow(
+      'Access denied',
+    );
+  });
+
+  it('returns connection-required quietly for storage and OCR actions when disconnected', async () => {
+    const blockedStorage = createBlockedResult(undefined, 'disconnected');
+    setNimiRuntimeOverride(async () => blockedStorage);
+
+    const listRes = await listNimiBackupsOnDemand();
+    expect(listRes.ok).toBe(false);
+    if (!listRes.ok && 'blocked' in listRes) {
+      expect(isNimiConnectionRequiredResult(listRes.blocked)).toBe(true);
+    } else {
+      throw new Error('Expected blocked result for listNimiBackupsOnDemand');
+    }
+
+    const blockedOcr = createBlockedResult('ocr', 'slot-unconfigured');
+    setNimiRuntimeOverride(async () => blockedOcr);
+
+    const ocrRes = await runReceiptOcr({
+      imageBytes: new Uint8Array([137, 80, 78, 71]),
+      mimeType: 'image/png',
+    });
+    expect(ocrRes.ok).toBe(false);
+    if (!ocrRes.ok && 'blocked' in ocrRes) {
+      expect(isNimiConnectionRequiredResult(ocrRes.blocked)).toBe(true);
+      expect(ocrRes.blocked.slotId).toBe('ocr');
+    } else {
+      throw new Error('Expected blocked result for runReceiptOcr');
+    }
   });
 
   it('renders custom <nimi-model-pill> slot attributes cleanly in JSX', () => {

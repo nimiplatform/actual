@@ -1,6 +1,9 @@
 import { useSyncExternalStore } from 'react';
 
-import type { NimiAppScope } from '@nimiplatform/app-shell';
+import type {
+  NimiAppScope,
+  NimiScopeChangeReason,
+} from '@nimiplatform/app-shell';
 
 import {
   listNimiBackupsPassive,
@@ -17,12 +20,6 @@ export interface NimiSessionState {
   readonly backupsLoading: boolean;
   readonly backupsError: string | null;
   readonly lastConfirmedBackupAt: string | null;
-  /**
-   * Shown once explicitly after connecting when the user already has local
-   * guest budget(s) on this device—never merges or uploads local budgets
-   * silently.
-   */
-  readonly guestBackupPromptVisible: boolean;
   readonly assistantOpen: boolean;
   readonly assistantTab: NimiAssistantTab;
 }
@@ -34,7 +31,6 @@ export const INITIAL_NIMI_SESSION_STATE: NimiSessionState = {
   backupsLoading: false,
   backupsError: null,
   lastConfirmedBackupAt: null,
-  guestBackupPromptVisible: false,
   assistantOpen: false,
   assistantTab: 'insights',
 };
@@ -104,13 +100,6 @@ export function setNimiAssistantTab(tab: NimiAssistantTab): void {
   }));
 }
 
-export function dismissGuestBackupPrompt(): void {
-  setNimiSessionState(prev => ({
-    ...prev,
-    guestBackupPromptVisible: false,
-  }));
-}
-
 export function resetNimiSessionForTests(): void {
   latestScopeEpoch += 1;
   nimiActiveTasks.abortAll();
@@ -118,12 +107,60 @@ export function resetNimiSessionForTests(): void {
   emit();
 }
 
+export interface NimiScopeChangeContext {
+  readonly retained?: boolean;
+  readonly reason?: NimiScopeChangeReason;
+}
+
 /**
- * Purges every authenticated in-memory cache and aborts all in-flight AI
- * streams and OCR jobs. Called on `nimi:scope-change` (`scope: null`),
- * `nimi:disconnected`, `nimi:revoked`, or sign-out.
+ * Distinguishes transient runtime drops (where the user session is retained and
+ * in-memory state + local workspace MUST stay intact) from explicit sign-out /
+ * revocation events where private Nimi PC backup metadata caches should be
+ * purged.
  */
-export function clearNimiSessionOnDisconnect(): void {
+export function isTransientScopeLoss(
+  context?: NimiScopeChangeContext,
+): boolean {
+  if (!context) {
+    return true;
+  }
+  if (context.reason === 'signed-out' || context.reason === 'revoked') {
+    return false;
+  }
+  if (
+    context.retained === true ||
+    context.reason === 'transient-disconnect'
+  ) {
+    return true;
+  }
+  if (context.retained === false || context.reason === 'manual-disconnect') {
+    return false;
+  }
+  return true;
+}
+
+/**
+ * Handles transient disconnects (`retained: true` / `transient-disconnect`):
+ * aborts in-flight AI streams and OCR jobs only. Never wipes active SQLite WASM
+ * budget state, open ledger, local drafts, or retained Nimi PC backup metadata.
+ */
+export function handleTransientNimiDisconnect(): void {
+  latestScopeEpoch += 1;
+  nimiActiveTasks.abortAll();
+  setNimiSessionState(prev => ({
+    ...prev,
+    connected: false,
+    backupsLoading: false,
+  }));
+}
+
+/**
+ * Purges private in-memory Nimi PC backup metadata cache and aborts all
+ * in-flight AI streams and OCR jobs. Called ONLY on explicit sign-out,
+ * revocation, or `retained === false` scope loss. Never wipes active local
+ * SQLite WASM budget state, open ledger, or local drafts.
+ */
+export function clearNimiPrivateCacheOnSignOut(): void {
   latestScopeEpoch += 1;
   nimiActiveTasks.abortAll();
   setNimiSessionState(prev => ({
@@ -135,15 +172,20 @@ export function clearNimiSessionOnDisconnect(): void {
 
 /**
  * Handles `<nimi-shell>` `nimi:scope-change` events passively without ever
- * opening Nimi Center or merging/uploading local guest budgets silently.
+ * opening Nimi Center, showing guest-import nag banners, or modifying local
+ * SQLite budget state.
  */
 export async function handleNimiScopeChange(
   scope: NimiAppScope | null,
   viewKey: string | null,
-  hasLocalGuestBudgets: () => boolean,
+  context?: NimiScopeChangeContext,
 ): Promise<void> {
   if (!scope) {
-    clearNimiSessionOnDisconnect();
+    if (isTransientScopeLoss(context)) {
+      handleTransientNimiDisconnect();
+    } else {
+      clearNimiPrivateCacheOnSignOut();
+    }
     return;
   }
 
@@ -156,8 +198,6 @@ export async function handleNimiScopeChange(
   }
 
   const epoch = ++latestScopeEpoch;
-  const shouldPromptGuestBackup =
-    (!prev.connected || switchedAccount) && hasLocalGuestBudgets();
 
   setNimiSessionState(current => ({
     ...current,
@@ -169,11 +209,6 @@ export async function handleNimiScopeChange(
     lastConfirmedBackupAt: switchedAccount
       ? null
       : current.lastConfirmedBackupAt,
-    guestBackupPromptVisible: shouldPromptGuestBackup
-      ? true
-      : switchedAccount
-        ? false
-        : current.guestBackupPromptVisible,
   }));
 
   try {
