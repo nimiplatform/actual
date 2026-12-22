@@ -14,26 +14,8 @@ import {
   handleNimiRevoked,
   handleNimiScopeChange,
   handleTransientNimiDisconnect,
-  isNimiRevocationReasonCode,
 } from './session-state';
 
-/**
- * Passive lifecycle bridge between Actual Budget and the mounted `<nimi-shell>`
- * custom element.
- *
- * - Never calls `requireNimiRuntime({ silent: false })` or opens Nimi Center on
- *   page load (preserves instant Guest Preview cold boot).
- * - Never touches Actual's local SQLite WASM budget state, open ledger, or
- *   local drafts on any Nimi lifecycle transition.
- * - On transient disconnects (`retained: true` / `transient-disconnect`), only
- *   aborts in-flight AI/OCR tasks.
- * - On explicit sign-out, revocation, or `retained === false`, aborts in-flight
- *   tasks and purges private in-memory Nimi PC backup metadata caches.
- * - Also listens to `nimi:state-change` so explicit `signed-out` following
- *   `manual-disconnect` or `revoked` (when `scope` and `viewKey` are already
- *   `null`) still clears any revocation lock and resets account-scoped UI state
- *   while keeping failed server revocations (`pendingRevocation: true`) locked.
- */
 export function NimiSessionBridge() {
   useEffect(() => {
     let disposed = false;
@@ -66,14 +48,8 @@ export function NimiSessionBridge() {
     const isRevocationSnapshot = (
       snapshot: NimiAppSessionSnapshot | null | undefined,
     ): boolean => {
-      if (!snapshot) {
-        return false;
-      }
-      return (
-        snapshot.pendingRevocation ||
-        isNimiRevocationReasonCode(snapshot.issue?.reasonCode)
-      );
-    };
+  return snapshot?.revoked === true;
+};
 
     const onScopeChange = (event: NimiShellEvents['nimi:scope-change']) => {
       if (disposed) {
@@ -196,7 +172,7 @@ export function NimiSessionBridge() {
       const state = getNimiSessionState();
 
       try {
-        // Check `pendingRevocation` and revocation reason codes BEFORE explicit
+        // A revoked session takes precedence over connection and sign-out events.
         // `signed-out` so failed server revocations remain locked.
         if (isRevocationSnapshot(snapshot)) {
           handledSignedOutCycle = false;

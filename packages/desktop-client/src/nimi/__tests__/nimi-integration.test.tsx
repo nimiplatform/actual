@@ -775,7 +775,7 @@ describe('Nimi Guest Preview passive startup & transient disconnect safety', () 
       'Alice Ledger',
     ]);
 
-    // Switch directly to Bob (aborting Alice's old scope as app-shell 0.27 does)
+    // Switch directly to Bob (aborting Alice's old scope as App Shell 0.28 does)
     const aliceSecondTaskAbort = vi.fn();
     nimiActiveTasks.register(aliceSecondTaskAbort);
     aliceAbort.abort('session-changed');
@@ -1275,13 +1275,15 @@ function createSignedInSnapshot(options: {
   readonly webViewKey?: string | null;
   readonly runtimeStatus?: 'connected' | 'recovering' | 'disconnected';
   readonly runtimeReason?: 'manual-disconnect' | 'signed-out';
-  readonly pendingRevocation?: boolean;
+  readonly revoked?: boolean;
   readonly issueReasonCode?: string;
 }): NimiAppSessionSnapshot {
   const identityAbort = new AbortController();
   const runtimeStatus =
     options.runtimeStatus ?? (options.scope ? 'connected' : 'disconnected');
   return {
+    webView: null,
+    pendingRevocation: false,
     identity: {
       status: 'signed-in',
       user: { displayName: options.accountId, accountId: options.accountId },
@@ -1307,8 +1309,8 @@ function createSignedInSnapshot(options: {
           reasonCode: options.issueReasonCode,
         }
       : null,
-    pendingRevocation: options.pendingRevocation ?? false,
-    webView: options.webViewKey
+    revoked: options.revoked ?? false,
+    view: options.webViewKey
       ? { viewKey: options.webViewKey, scope: options.scope }
       : null,
   };
@@ -1317,10 +1319,12 @@ function createSignedInSnapshot(options: {
 function createSignedOutSnapshot(options?: {
   readonly explicitReason?: boolean;
   readonly busy?: 'none' | 'sign-out';
-  readonly pendingRevocation?: boolean;
+  readonly revoked?: boolean;
   readonly issueReasonCode?: string;
 }): NimiAppSessionSnapshot {
   return {
+    webView: null,
+    pendingRevocation: false,
     identity: { status: 'signed-out' },
     runtime: {
       status: 'disconnected',
@@ -1334,8 +1338,8 @@ function createSignedOutSnapshot(options?: {
           reasonCode: options.issueReasonCode,
         }
       : null,
-    pendingRevocation: options?.pendingRevocation ?? false,
-    webView: null,
+    revoked: options?.revoked ?? false,
+    view: null,
   };
 }
 
@@ -1375,8 +1379,8 @@ function createDrawerTestStore(budget?: {
   return { store, queryClient };
 }
 
-describe('Hosted Web & Desktop @nimiplatform/app-shell@0.27.0 viewKey & state-change regressions', () => {
-  it('resolves stable webView.viewKey on Hosted Web, scope.viewKey on Desktop, and never bleeds foreign retained webView', () => {
+describe('Hosted Web & Desktop @nimiplatform/app-shell@0.28.0 viewKey & state-change regressions', () => {
+  it('resolves stable view.viewKey on Hosted Web, scope.viewKey on Desktop, and never bleeds foreign retained view', () => {
     const { scope: scope1 } = createMockScope({ viewKey: 'connection-1' });
     const { scope: scope2 } = createMockScope({ viewKey: 'connection-2' });
 
@@ -1395,7 +1399,7 @@ describe('Hosted Web & Desktop @nimiplatform/app-shell@0.27.0 viewKey & state-ch
       ),
     ).toBe('web-1-1');
 
-    // Foreign scope2 MUST NOT pick up scope1's webView ('web-1-1')
+    // Foreign scope2 MUST NOT pick up scope1's view ('web-1-1')
     expect(
       resolveActiveNimiViewKey(
         scope2,
@@ -1403,7 +1407,7 @@ describe('Hosted Web & Desktop @nimiplatform/app-shell@0.27.0 viewKey & state-ch
       ),
     ).toBe('connection-2');
 
-    // Stale retained disconnected webView (scope: null) MUST NOT bleed into live scope2
+    // Stale retained disconnected view (scope: null) MUST NOT bleed into live scope2
     const retainedOtherShell = createMutableMockShell(
       createSignedInSnapshot({
         identityViewKey: 'identity-1',
@@ -1421,7 +1425,7 @@ describe('Hosted Web & Desktop @nimiplatform/app-shell@0.27.0 viewKey & state-ch
       ),
     ).toBe('connection-2');
 
-    // Desktop (webView === null) uses scope.viewKey
+    // Desktop uses scope.viewKey
     const desktopShell = createMutableMockShell(
       createSignedInSnapshot({
         identityViewKey: 'identity-1',
@@ -1439,7 +1443,7 @@ describe('Hosted Web & Desktop @nimiplatform/app-shell@0.27.0 viewKey & state-ch
     ).toBe('connection-1');
   });
 
-  it('handles Hosted Web late attach / nimi:ready and full Refresh/Save/Restore/Delete PC Backup lifecycle with distinct app-shell@0.27.0 keys', async () => {
+  it('handles Hosted Web late attach / nimi:ready and full Refresh/Save/Restore/Delete PC Backup lifecycle with distinct App Shell 0.28 keys', async () => {
     const storage = createMemoryStorage();
     const { scope: scope1 } = createMockScope({
       viewKey: 'connection-1',
@@ -1587,7 +1591,7 @@ describe('Hosted Web & Desktop @nimiplatform/app-shell@0.27.0 viewKey & state-ch
     expect(getNimiSessionState().backups).toEqual([]);
   });
 
-  it('seeds stable webView.viewKey on initial passive hydration when shell.scope is already connected', async () => {
+  it('seeds stable view.viewKey on initial passive hydration when shell.scope is already connected', async () => {
     const storage = createMemoryStorage();
     const { scope: scope1 } = createMockScope({
       viewKey: 'connection-1',
@@ -1654,7 +1658,7 @@ describe('Hosted Web & Desktop @nimiplatform/app-shell@0.27.0 viewKey & state-ch
     ]);
     const epochBeforeDrop = getNimiSessionState().privateResetEpoch;
 
-    // Transient disconnect: scope becomes null, webView retained as 'web-1-1'
+    // Transient disconnect: scope becomes null, view retained as 'web-1-1'
     const taskDuringDrop = vi.fn();
     nimiActiveTasks.register(taskDuringDrop);
     abort1.abort('transient-disconnect');
@@ -1871,7 +1875,7 @@ describe('Hosted Web & Desktop @nimiplatform/app-shell@0.27.0 viewKey & state-ch
     ]);
   });
 
-  it('clears revocation lock and resets drawer backup UI via nimi:state-change explicit signed-out after manual-disconnect or revoked, while keeping pendingRevocation locked and Desktop same-tick consistent', async () => {
+  it('clears revocation lock and resets drawer backup UI via nimi:state-change explicit signed-out after manual-disconnect or revoked, while keeping revoked locked and Desktop same-tick consistent', async () => {
     const storage = createMemoryStorage();
     const { scope: scope1 } = createMockScope({
       viewKey: 'connection-1',
@@ -2088,10 +2092,10 @@ describe('Hosted Web & Desktop @nimiplatform/app-shell@0.27.0 viewKey & state-ch
       }),
     ).toBe(false);
 
-    // Failed server revocation (pendingRevocation: true WITH explicit signed-out) MUST stay locked!
+    // Failed server revocation (revoked: true WITH explicit signed-out) MUST stay locked!
     const failedServerRevocation = createSignedOutSnapshot({
       explicitReason: true,
-      pendingRevocation: true,
+      revoked: true,
       issueReasonCode: 'REALM_UNAVAILABLE',
     });
     fakeShell.snapshot = failedServerRevocation;
@@ -2114,10 +2118,10 @@ describe('Hosted Web & Desktop @nimiplatform/app-shell@0.27.0 viewKey & state-ch
       expect(screen.getByText('Error shown while revoked')).toBeTruthy();
     });
 
-    // Successful nimi:state-change-ONLY explicit signed-out (pendingRevocation: false) clears lock & UI error!
+    // Successful nimi:state-change-ONLY explicit signed-out (revoked: false) clears lock & UI error!
     const completedExplicitSignOut = createSignedOutSnapshot({
       explicitReason: true,
-      pendingRevocation: false,
+      revoked: false,
     });
     fakeShell.snapshot = completedExplicitSignOut;
     await act(async () => {
@@ -2137,7 +2141,7 @@ describe('Hosted Web & Desktop @nimiplatform/app-shell@0.27.0 viewKey & state-ch
       expect(screen.queryByText('Error shown while revoked')).toBeNull();
     });
 
-    // 3. Desktop (webView === null) same-tick nimi:scope-change + nimi:state-change has NO double-clear or spurious account-switch
+    // 3. Desktop (scope-backed view) same-tick nimi:scope-change + nimi:state-change has NO double-clear or spurious account-switch
     const { scope: desktopScope } = createMockScope({
       viewKey: 'connection-10',
       storage,

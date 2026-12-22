@@ -60,11 +60,11 @@ const storageBackend = resolveStorageBackend();
 const isNimiMode = import.meta.env.VITE_NIMI_MODE === '1';
 
 function resolveRuntimePublicUrl() {
+  const base = import.meta.env.ACTUAL_RUNTIME_BASE || import.meta.env.BASE_URL;
   try {
-    const base = import.meta.env.BASE_URL || './';
-    return new URL(base, document.baseURI).href.replace(/\/+$/, '');
+    return new URL(base || './', document.baseURI).href.replace(/\/+$/, '');
   } catch {
-    return (import.meta.env.BASE_URL || '').replace(/\/+$/, '');
+    return (base || '').replace(/\/+$/, '');
   }
 }
 
@@ -107,7 +107,7 @@ if (navigator.storage?.persist) {
     });
 }
 
-let isUpdateReadyForDownload = false;
+const isUpdateReadyForDownload = false;
 const isUpdateReadyForDownloadPromise = new Promise(() => {
   // Nimi builds disable Service Worker caching/updates; host updates come from Nimi Home.
 });

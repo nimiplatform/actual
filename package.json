@@ -1,6 +1,6 @@
 {
   "name": "actual",
-  "version": "26.12.0",
+  "version": "26.12.1",
   "private": true,
   "description": "A local-first personal finance system",
   "homepage": "https://github.com/actualbudget/actual/",
@@ -82,8 +82,8 @@
     "dev:renderer": "node packages/desktop-client/node_modules/vite/bin/vite.js packages/desktop-client --mode nimi-desktop --host 127.0.0.1 --port 4414 --strictPort"
   },
   "dependencies": {
-    "@nimiplatform/sdk": "^0.27.0",
-    "@nimiplatform/app-shell": "^0.27.0"
+    "@nimiplatform/sdk": "^0.27.1",
+    "@nimiplatform/app-shell": "^0.28.0"
   },
   "devDependencies": {
     "@monorepo-utils/workspaces-to-typescript-project-references": "^2.11.0",
@@ -108,7 +108,7 @@
     "tsrs": "^7.1.0-beta.tsrs3",
     "typescript": "^6.0.3",
     "vitest": "^5.0.4",
-    "@nimiplatform/app-tools": "^0.18.0",
+    "@nimiplatform/app-tools": "^0.18.1",
     "@nimiplatform/nimi-coding": "^0.7.1"
   },
   "dependenciesMeta": {

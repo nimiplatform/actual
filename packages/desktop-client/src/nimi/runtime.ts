@@ -53,12 +53,12 @@ export function getPassiveNimiScope(): NimiAppScope | null {
 }
 
 /**
- * Resolves the canonical session `viewKey` matching `@nimiplatform/app-shell@0.27.0`:
- * - Hosted Web: prefers the stable `snapshot.webView.viewKey` (e.g. `"web-1-1"`)
+ * Resolves the canonical session `viewKey` matching `@nimiplatform/app-shell@0.28.0`:
+ * - Hosted Web: prefers the stable `snapshot.view.viewKey` (e.g. `"web-1-1"`)
  *   over per-connection `scope.viewKey` (`"connection-1"` -> `"connection-2"`),
  *   ONLY when `webView` belongs to the supplied live `scope` (preventing a
  *   stale retained `webView` from another account from bleeding into a live scope).
- * - Desktop (`webView === null`): uses `scope.viewKey`.
+ * - Desktop: uses `scope.viewKey`.
  */
 export function resolveActiveNimiViewKey(
   scope: NimiAppScope | null | undefined,
@@ -74,7 +74,7 @@ export function resolveActiveNimiViewKey(
   }
 
   const snapshot = snapshotOverride ?? shell?.snapshot ?? null;
-  const webView = snapshot?.webView ?? null;
+  const webView = snapshot?.view ?? null;
 
   if (scope) {
     if (

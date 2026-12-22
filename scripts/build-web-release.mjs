@@ -131,9 +131,10 @@ if (bundleManifest.routing_mode !== 'spa') {
   );
 }
 
+const releasePrefix = `_releases/${bundleVersion}/`;
 const requiredPaths = [
-  `_releases/${bundleVersion}/assets`,
-  `_releases/${bundleVersion}/app-icon.png`,
+  'assets',
+  'app-icon.png',
   'data-file-index.txt',
   'data/default-db.sqlite',
   'data/migrations',
@@ -142,14 +143,14 @@ const requiredPaths = [
 ];
 
 for (const rel of requiredPaths) {
-  if (!existsSync(path.join(outDir, rel))) {
+  if (!existsSync(path.join(outDir, releasePrefix, rel))) {
     throw new Error(
-      `Hosted Web release build missing required runtime asset "${rel}" in ${outDir}`,
+      `Hosted Web release build missing required runtime asset "${releasePrefix}${rel}" in ${outDir}`,
     );
   }
 }
 
-const kcabDir = path.join(outDir, 'kcab');
+const kcabDir = path.join(outDir, releasePrefix, 'kcab');
 const kcabFiles = readdirSync(kcabDir);
 if (!kcabFiles.some(name => /^kcab\.worker\..+\.js$/.test(name))) {
   throw new Error(
@@ -163,7 +164,9 @@ function assertNoSourcemapsOrForbiddenEntries(dir, prefix = '') {
     const fullPath = path.join(dir, entry);
     const stat = statSync(fullPath);
     if (rel === '__nimi' || rel.startsWith('__nimi/')) {
-      throw new Error(`Hosted Web release build contains forbidden path: ${rel}`);
+      throw new Error(
+        `Hosted Web release build contains forbidden path: ${rel}`,
+      );
     }
     if (stat.isDirectory()) {
       assertNoSourcemapsOrForbiddenEntries(fullPath, rel);
@@ -171,6 +174,12 @@ function assertNoSourcemapsOrForbiddenEntries(dir, prefix = '') {
     }
     if (entry.endsWith('.map')) {
       throw new Error(`Hosted Web release build leaked sourcemap: ${rel}`);
+    }
+    if (
+      /\.(?:[cm]?js|css|wasm)$/iu.test(entry) &&
+      !rel.startsWith(releasePrefix)
+    ) {
+      throw new Error(`Hosted Web executable outside this release: ${rel}`);
     }
   }
 }

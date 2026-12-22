@@ -183,7 +183,7 @@ async function stagePublicData(): Promise<void> {
   );
 }
 
-const lootCoreBackend = (): Plugin => ({
+const lootCoreBackend = (releasePrefix: string): Plugin => ({
   name: 'loot-core-backend',
   async configureServer(server) {
     // Ensure kcab.worker.dev.js and sqlite3.wasm exist before the first
@@ -235,6 +235,24 @@ const lootCoreBackend = (): Plugin => ({
         .on('error', () => next());
     });
   },
+  writeBundle: {
+    order: 'pre',
+    async handler({ dir }) {
+      if (!releasePrefix) return;
+      if (!dir) throw new Error('Hosted Web requires an output directory.');
+      const target = path.join(dir, releasePrefix);
+      await mkdir(target, { recursive: true });
+      // The worker, SQLite engines and indexed database files share one base.
+      for (const name of [
+        'kcab',
+        'sql-wasm.wasm',
+        'data-file-index.txt',
+        'data',
+      ]) {
+        await rename(path.join(dir, name), path.join(target, name));
+      }
+    },
+  },
   async closeBundle() {
     await mkdir(buildStatsDir, { recursive: true });
     try {
@@ -284,9 +302,8 @@ export default defineConfig(async ({ mode, command }) => {
     Boolean(process.env.NIMI_APP_CARRIER);
   const releaseVersion =
     process.env.NIMI_WEB_VERSION?.trim() || readRootPackageVersion();
-  const assetPrefix = isWebRelease
-    ? `_releases/${releaseVersion}/assets`
-    : 'static';
+  const releasePrefix = isWebRelease ? `_releases/${releaseVersion}` : '';
+  const assetPrefix = isWebRelease ? `${releasePrefix}/assets` : 'static';
   const devHeaders = isNimiMode
     ? undefined
     : {
@@ -374,6 +391,9 @@ export default defineConfig(async ({ mode, command }) => {
     envPrefix: ['REACT_APP_', 'VITE_'],
     define: {
       'import.meta.env.VITE_NIMI_MODE': JSON.stringify(isNimiMode ? '1' : '0'),
+      'import.meta.env.ACTUAL_RUNTIME_BASE': JSON.stringify(
+        isWebRelease ? `/${releasePrefix}/` : '',
+      ),
     },
     build: {
       minify: 'oxc',
@@ -514,7 +534,9 @@ export default defineConfig(async ({ mode, command }) => {
           }),
       injectShims(),
       addWatchers(),
-      mode === 'desktop' || isVitest ? undefined : lootCoreBackend(),
+      mode === 'desktop' || isVitest
+        ? undefined
+        : lootCoreBackend(releasePrefix),
       mode === 'desktop' ? undefined : pluginsServiceAssets(),
       react(),
       babel({

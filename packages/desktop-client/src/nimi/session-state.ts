@@ -15,24 +15,6 @@ import {
   resolveActiveNimiViewKey,
 } from './runtime';
 
-const NIMI_REVOCATION_REASON_CODES = new Set<string>([
-  'RUNTIME_CLIENT_SOURCE_PAUSED',
-  'RUNTIME_CLIENT_NOT_ADMITTED',
-  'SOURCE_NOT_ALLOWED',
-  'RUNTIME_CLIENT_CONTEXT_INVALID',
-  'PRIMARY_RUNTIME_BINDING_CHANGED',
-  'RUNTIME_CLIENT_SOURCE_CHANGED',
-]);
-
-export function isNimiRevocationReasonCode(
-  reasonCode: string | null | undefined,
-): boolean {
-  return (
-    typeof reasonCode === 'string' &&
-    NIMI_REVOCATION_REASON_CODES.has(reasonCode)
-  );
-}
-
 export type NimiAssistantTab = 'insights' | 'parser' | 'backups';
 
 export interface NimiSessionState {
@@ -194,12 +176,6 @@ export function clearNimiRevocationLock(): void {
   );
 }
 
-/**
- * Locks the session on revocation or failed server revocation
- * (`pendingRevocation: true`), aborts all in-flight tasks, purges private
- * in-memory backup metadata caches, and increments `privateResetEpoch` so UI
- * surfaces clear account-scoped errors even if `viewKey` was already `null`.
- */
 export function handleNimiRevoked(): void {
   latestScopeEpoch += 1;
   nimiActiveTasks.abortAll();
