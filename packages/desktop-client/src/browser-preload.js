@@ -61,9 +61,10 @@ const isNimiMode = import.meta.env.VITE_NIMI_MODE === '1';
 
 function resolveRuntimePublicUrl() {
   try {
-    return new URL('./', document.baseURI).href.replace(/\/+$/, '');
+    const base = import.meta.env.BASE_URL || './';
+    return new URL(base, document.baseURI).href.replace(/\/+$/, '');
   } catch {
-    return import.meta.env.BASE_URL.replace(/\/+$/, '');
+    return (import.meta.env.BASE_URL || '').replace(/\/+$/, '');
   }
 }
 

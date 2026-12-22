@@ -41,7 +41,9 @@ import {
 } from './pc-backup';
 import { runReceiptOcr, type ReceiptOcrProgress } from './receipt-ocr';
 import {
+  applyNimiBackupsForViewKey,
   closeNimiAssistant,
+  getNimiSessionState,
   setNimiAssistantTab,
   setNimiSessionState,
   useNimiSessionState,
@@ -155,6 +157,31 @@ export function NimiAssistantDrawer() {
   const [confirmRestoreId, setConfirmRestoreId] = useState<string | null>(null);
   const [restoringId, setRestoringId] = useState<string | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
+  const prevViewKeyRef = useRef<string | null>(session.viewKey);
+  const prevPrivateResetEpochRef = useRef<number>(session.privateResetEpoch);
+
+  // Clear account-scoped backup UI prompts/status on sign-out, revocation, or
+  // account switch without touching local receipt drafts or retained state
+  // across transient drops. Watching `privateResetEpoch` ensures resets still
+  // run when explicit `signed-out` arrives after `manual-disconnect` or
+  // `revoked` (when `session.viewKey` was already `null`).
+  useEffect(() => {
+    const prevViewKey = prevViewKeyRef.current;
+    const prevResetEpoch = prevPrivateResetEpochRef.current;
+    const viewKeyChangedFromActive =
+      prevViewKey !== null && prevViewKey !== session.viewKey;
+    const privateResetIncremented =
+      prevResetEpoch !== session.privateResetEpoch;
+
+    if (viewKeyChangedFromActive || privateResetIncremented) {
+      setConfirmRestoreId(null);
+      setBackupStatusMessage(null);
+      setBackupError(null);
+      setBackupNote('');
+    }
+    prevViewKeyRef.current = session.viewKey;
+    prevPrivateResetEpochRef.current = session.privateResetEpoch;
+  }, [session.viewKey, session.privateResetEpoch]);
 
   const refreshBudgetContext = useCallback(async () => {
     if (!isBudgetOpen) {
@@ -534,6 +561,7 @@ export function NimiAssistantDrawer() {
   };
 
   const handleRefreshBackups = async () => {
+    const startedWithViewKey = getNimiSessionState().viewKey;
     setBackupError(null);
     setBackupStatusMessage(null);
     setNimiSessionState(prev => ({
@@ -542,25 +570,35 @@ export function NimiAssistantDrawer() {
       backupsError: null,
     }));
 
-    const result = await listNimiBackupsOnDemand();
-    if (!result.ok) {
-      setNimiSessionState(prev => ({ ...prev, backupsLoading: false }));
-      if ('blocked' in result) {
+    try {
+      const result = await listNimiBackupsOnDemand();
+      if (!result.ok) {
+        if ('blocked' in result) {
+          return;
+        }
+        if ('error' in result) {
+          setBackupError(result.error.message);
+        }
         return;
       }
-      if ('error' in result) {
-        setBackupError(result.error.message);
-      }
-      return;
-    }
 
-    setNimiSessionState(prev => ({
-      ...prev,
-      connected: true,
-      backups: result.data,
-      backupsLoading: false,
-      backupsError: null,
-    }));
+      applyNimiBackupsForViewKey({
+        viewKey: result.viewKey,
+        startedWithViewKey,
+        backups: result.data,
+        scopeSignal: result.scopeSignal,
+      });
+    } catch (error) {
+      setBackupError(
+        error instanceof Error
+          ? error.message
+          : 'Failed to refresh Nimi PC backups.',
+      );
+    } finally {
+      setNimiSessionState(prev =>
+        prev.backupsLoading ? { ...prev, backupsLoading: false } : prev,
+      );
+    }
   };
 
   const handleSaveBackupToNimiPC = async () => {
@@ -569,6 +607,7 @@ export function NimiAssistantDrawer() {
       return;
     }
 
+    const startedWithViewKey = getNimiSessionState().viewKey;
     setBackupBusy(true);
     setBackupError(null);
     setBackupStatusMessage(null);
@@ -602,14 +641,18 @@ export function NimiAssistantDrawer() {
         return;
       }
 
-      setBackupNote('');
-      setNimiSessionState(prev => ({
-        ...prev,
-        connected: true,
+      const applied = applyNimiBackupsForViewKey({
+        viewKey: savedResult.viewKey,
+        startedWithViewKey,
         backups: savedResult.data.backups,
         lastConfirmedBackupAt: savedResult.data.saved.updatedAt,
-        backupsError: null,
-      }));
+        scopeSignal: savedResult.scopeSignal,
+      });
+      if (!applied) {
+        return;
+      }
+
+      setBackupNote('');
       setBackupStatusMessage(
         `Saved verified backup (${formatBytes(savedResult.data.saved.sizeBytes)}, ${savedResult.data.saved.sha256.slice(0, 19)}…) to Nimi PC.`,
       );
@@ -632,6 +675,7 @@ export function NimiAssistantDrawer() {
   };
 
   const handleRestoreBackup = async (meta: NimiBudgetBackupMeta) => {
+    const startedWithViewKey = getNimiSessionState().viewKey;
     setRestoringId(meta.id);
     setBackupError(null);
     setBackupStatusMessage(null);
@@ -645,6 +689,23 @@ export function NimiAssistantDrawer() {
         if ('error' in downloaded) {
           setBackupError(downloaded.error.message);
         }
+        return;
+      }
+
+      const activeState = getNimiSessionState();
+      const activeViewKey = activeState.viewKey;
+      if (
+        activeState.revocationLocked ||
+        downloaded.scopeSignal?.aborted ||
+        (startedWithViewKey !== null && activeViewKey !== startedWithViewKey) ||
+        (activeViewKey !== null &&
+          downloaded.viewKey &&
+          activeViewKey !== downloaded.viewKey)
+      ) {
+        setConfirmRestoreId(null);
+        setBackupError(
+          'Account session changed; restore cancelled to keep account budgets isolated.',
+        );
         return;
       }
 
@@ -681,6 +742,7 @@ export function NimiAssistantDrawer() {
   };
 
   const handleDownloadBackupZip = async (meta: NimiBudgetBackupMeta) => {
+    const startedWithViewKey = getNimiSessionState().viewKey;
     setBackupError(null);
     const downloaded = await downloadBudgetBackupFromNimiPC(meta);
     if (!downloaded.ok) {
@@ -692,6 +754,21 @@ export function NimiAssistantDrawer() {
       }
       return;
     }
+    const activeState = getNimiSessionState();
+    const activeViewKey = activeState.viewKey;
+    if (
+      activeState.revocationLocked ||
+      downloaded.scopeSignal?.aborted ||
+      (startedWithViewKey !== null && activeViewKey !== startedWithViewKey) ||
+      (activeViewKey !== null &&
+        downloaded.viewKey &&
+        activeViewKey !== downloaded.viewKey)
+    ) {
+      setBackupError(
+        'Account session changed; download cancelled to keep account budgets isolated.',
+      );
+      return;
+    }
     const safeName = meta.budgetName.replace(/[^a-zA-Z0-9_-]+/g, '-');
     window.Actual.saveFile(
       downloaded.data.zipBytes as unknown as Buffer,
@@ -701,6 +778,7 @@ export function NimiAssistantDrawer() {
   };
 
   const handleDeleteBackup = async (meta: NimiBudgetBackupMeta) => {
+    const startedWithViewKey = getNimiSessionState().viewKey;
     setDeletingId(meta.id);
     setBackupError(null);
     try {
@@ -714,10 +792,16 @@ export function NimiAssistantDrawer() {
         }
         return;
       }
-      setNimiSessionState(prev => ({
-        ...prev,
+      applyNimiBackupsForViewKey({
+        viewKey: res.viewKey,
+        startedWithViewKey,
         backups: res.data,
-      }));
+        scopeSignal: res.scopeSignal,
+      });
+    } catch (error) {
+      setBackupError(
+        error instanceof Error ? error.message : 'Failed to delete backup.',
+      );
     } finally {
       setDeletingId(null);
     }

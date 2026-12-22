@@ -163,11 +163,11 @@
     "typecheck": "tsgo -b && tsc-strict --tsBuildInfoFile build/ts/.tsbuildinfo-strict"
   },
   "dependencies": {
-    "@nimiplatform/app-shell": "^0.26.0",
-    "@nimiplatform/sdk": "^0.26.0"
+    "@nimiplatform/app-shell": "^0.27.0",
+    "@nimiplatform/sdk": "^0.27.0"
   },
   "devDependencies": {
-    "@nimiplatform/app-tools": "^0.17.0",
+    "@nimiplatform/app-tools": "^0.18.0",
     "@actual-app/components": "workspace:*",
     "@actual-app/core": "workspace:*",
     "@babel/core": "^8.0.7",

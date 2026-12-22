@@ -101,6 +101,19 @@ const serviceWorkerDir = path.resolve(__dirname, 'service-worker');
 
 const repoRoot = path.resolve(__dirname, '../..');
 
+function readRootPackageVersion(): string {
+  try {
+    const pkg = JSON.parse(
+      readFileSync(path.join(repoRoot, 'package.json'), 'utf8'),
+    ) as { version?: unknown };
+    return typeof pkg.version === 'string' && pkg.version.trim()
+      ? pkg.version.trim()
+      : '0.0.0';
+  } catch {
+    return '0.0.0';
+  }
+}
+
 // Resolve Vite CLI directly via Node so loot-core watch builds run cleanly
 // under pnpm without depending on Yarn.
 function resolveViteCli(): string {
@@ -259,15 +272,21 @@ const pluginsServiceAssets = (): Plugin => ({
 export default defineConfig(async ({ mode, command }) => {
   const env = loadEnv(mode, __dirname, '');
   const isVitest = process.env.VITEST === 'true';
+  const isWebRelease = mode === 'web-release';
   const isWebCarrier =
     mode === 'nimi-web' ||
     mode === 'web' ||
-    mode === 'web-release' ||
+    isWebRelease ||
     process.env.NIMI_APP_CARRIER === 'web';
   const isNimiMode =
     isWebCarrier ||
     mode === 'nimi-desktop' ||
     Boolean(process.env.NIMI_APP_CARRIER);
+  const releaseVersion =
+    process.env.NIMI_WEB_VERSION?.trim() || readRootPackageVersion();
+  const assetPrefix = isWebRelease
+    ? `_releases/${releaseVersion}/assets`
+    : 'static';
   const devHeaders = isNimiMode
     ? undefined
     : {
@@ -332,7 +351,26 @@ export default defineConfig(async ({ mode, command }) => {
         : 'build';
 
   return {
-    base: isNimiMode ? (command === 'build' ? './' : '/') : '/',
+    base: isWebRelease
+      ? '/'
+      : isNimiMode
+        ? command === 'build'
+          ? './'
+          : '/'
+        : '/',
+    ...(isWebRelease
+      ? {
+          worker: {
+            rolldownOptions: {
+              output: {
+                entryFileNames: `${assetPrefix}/js/[name].[hash].js`,
+                chunkFileNames: `${assetPrefix}/js/[name].[hash].chunk.js`,
+                assetFileNames: `${assetPrefix}/[name].[hash][extname]`,
+              },
+            },
+          },
+        }
+      : {}),
     envPrefix: ['REACT_APP_', 'VITE_'],
     define: {
       'import.meta.env.VITE_NIMI_MODE': JSON.stringify(isNimiMode ? '1' : '0'),
@@ -343,7 +381,7 @@ export default defineConfig(async ({ mode, command }) => {
       sourcemap: !isNimiMode,
       outDir,
       emptyOutDir: true,
-      assetsDir: 'static',
+      assetsDir: assetPrefix,
       manifest: !isNimiMode,
       assetsInlineLimit: 0,
       chunkSizeWarningLimit: 1500,
@@ -365,10 +403,10 @@ export default defineConfig(async ({ mode, command }) => {
             } else if (/woff|woff2/.test(extType)) {
               extType = 'media';
             }
-            return `static/${extType}/[name].[hash][extname]`;
+            return `${assetPrefix}/${extType}/[name].[hash][extname]`;
           },
-          chunkFileNames: 'static/js/[name].[hash].chunk.js',
-          entryFileNames: 'static/js/[name].[hash].js',
+          chunkFileNames: `${assetPrefix}/js/[name].[hash].chunk.js`,
+          entryFileNames: `${assetPrefix}/js/[name].[hash].js`,
         },
       },
     },
@@ -416,6 +454,7 @@ export default defineConfig(async ({ mode, command }) => {
       !isVitest &&
         nimiAppVitePlugin({
           root: repoRoot,
+          ...(isWebRelease ? { release: true } : {}),
           ...(isWebCarrier ? { env: { NIMI_APP_CARRIER: 'web' } } : {}),
         }),
       // Nimi managed-web/web and legacy Electron desktop builds do not register a PWA Service Worker.

@@ -1,7 +1,10 @@
 import React from 'react';
+import { MemoryRouter } from 'react-router';
 
+import { init as initActualConnection } from '@actual-app/core/platform/client/connection';
 import type {
   NimiAppScope,
+  NimiAppSessionSnapshot,
   NimiRequireRuntimeBlockedResult,
   NimiRequireRuntimeOptions,
   NimiShellElement,
@@ -20,9 +23,23 @@ import type {
   NimiLocalAppScenarioJobEvent,
   NimiLocalAppTextTurnEvent,
 } from '@nimiplatform/sdk/app';
-import { act, cleanup, render } from '@testing-library/react';
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { mergeLocalPrefs } from '#prefs/prefsSlice';
+
+import {
+  configureTestAppStore,
+  createTestQueryClient,
+  TestProviders,
+} from '../../mocks';
 import {
   parseCategorySuggestionsJson,
   parseReceiptOrBankText,
@@ -33,6 +50,7 @@ import {
   formatBudgetSummaryForAdvisor,
   type MonthlyBudgetContextSnapshot,
 } from '../budget-context';
+import { NimiAssistantDrawer } from '../NimiAssistantDrawer';
 import { NimiSessionBridge } from '../NimiSessionBridge';
 import {
   computePrefixedSha256,
@@ -47,16 +65,71 @@ import { reconstructOcrText, runReceiptOcr } from '../receipt-ocr';
 import {
   isNimiSlotConfigured,
   nimiActiveTasks,
+  resolveActiveNimiViewKey,
   setNimiRuntimeOverride,
   setNimiShellOverride,
 } from '../runtime';
 import {
+  applyNimiBackupsForViewKey,
   clearNimiPrivateCacheOnSignOut,
   getNimiSessionState,
   handleNimiScopeChange,
   isTransientScopeLoss,
+  openNimiAssistant,
   resetNimiSessionForTests,
 } from '../session-state';
+
+let activeActualHandlers: Record<
+  string,
+  (args: unknown) => unknown | Promise<unknown>
+> = {};
+let actualConnectionReady = false;
+
+async function installMockActualHandlers(
+  handlers: Record<string, (args: unknown) => unknown | Promise<unknown>>,
+): Promise<void> {
+  activeActualHandlers = handlers;
+  if (actualConnectionReady) {
+    return;
+  }
+  let onMessage: ((data: unknown) => void) | null = null;
+  const globalWithActual = globalThis as unknown as {
+    Actual?: Record<string, unknown>;
+  };
+  globalWithActual.Actual = {
+    ...(globalWithActual.Actual ?? {}),
+    ipcConnect(cb: (client: unknown) => void) {
+      cb({
+        on(event: string, listener: (data: unknown) => void) {
+          if (event === 'message') {
+            onMessage = listener;
+          }
+        },
+        emit(
+          event: string,
+          msg: { id?: string; name: string; args?: unknown },
+        ) {
+          if (event !== 'message' || !msg?.id) {
+            return;
+          }
+          const handler = activeActualHandlers[msg.name];
+          void Promise.resolve()
+            .then(() => (handler ? handler(msg.args) : {}))
+            .then(
+              result => {
+                onMessage?.({ type: 'reply', id: msg.id, result });
+              },
+              error => {
+                onMessage?.({ type: 'error', id: msg.id, error });
+              },
+            );
+        },
+      });
+    },
+  };
+  await initActualConnection();
+  actualConnectionReady = true;
+}
 
 const SAMPLE_BUDGET_SNAPSHOT: MonthlyBudgetContextSnapshot = {
   month: '2026-12',
@@ -423,6 +496,7 @@ function createMockScope(options?: {
 }
 
 beforeEach(() => {
+  activeActualHandlers = {};
   setNimiRuntimeOverride(null);
   setNimiShellOverride(null);
   resetNimiSessionForTests();
@@ -430,6 +504,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  activeActualHandlers = {};
   setNimiRuntimeOverride(null);
   setNimiShellOverride(null);
   resetNimiSessionForTests();
@@ -621,7 +696,160 @@ describe('Nimi Guest Preview passive startup & transient disconnect safety', () 
     expect(
       isTransientScopeLoss({ retained: true, reason: 'signed-out' }),
     ).toBe(false);
+    expect(
+      isTransientScopeLoss({ retained: false, reason: 'session-changed' }),
+    ).toBe(false);
+    expect(
+      isTransientScopeLoss({ retained: true, reason: 'session-changed' }),
+    ).toBe(false);
     clearNimiPrivateCacheOnSignOut();
+  });
+
+  it('strictly isolates accounts across viewKey switches and rejects stale in-flight responses', async () => {
+    // Seed separate storage partitions for Alice and Bob
+    const aliceStorage = createMemoryStorage();
+    const bobStorage = createMemoryStorage();
+
+    const { scope: aliceScope, abortController: aliceAbort } = createMockScope({
+      viewKey: 'acct:alice',
+      storage: aliceStorage,
+    });
+    const { scope: bobScope } = createMockScope({
+      viewKey: 'acct:bob',
+      storage: bobStorage,
+    });
+
+    setNimiRuntimeOverride(async () => ({ ok: true, scope: aliceScope }));
+    const aliceSaved = await saveBudgetBackupToNimiPC({
+      budgetId: 'budget-alice',
+      budgetName: 'Alice Ledger',
+      zipBytes: new TextEncoder().encode('PK-alice-ledger'),
+    });
+    expect(aliceSaved.ok).toBe(true);
+
+    setNimiRuntimeOverride(async () => ({ ok: true, scope: bobScope }));
+    const bobSaved = await saveBudgetBackupToNimiPC({
+      budgetId: 'budget-bob',
+      budgetName: 'Bob Ledger',
+      zipBytes: new TextEncoder().encode('PK-bob-ledger'),
+    });
+    expect(bobSaved.ok).toBe(true);
+
+    const fakeShell = Object.assign(new EventTarget(), {
+      scope: aliceScope,
+      openCenter: vi.fn(),
+    }) as unknown as NimiShellElement;
+    setNimiShellOverride(fakeShell);
+
+    render(<NimiSessionBridge />);
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(getNimiSessionState().viewKey).toBe('acct:alice');
+    expect(getNimiSessionState().backups.map(b => b.budgetName)).toEqual([
+      'Alice Ledger',
+    ]);
+
+    // Register an active task for Alice, then simulate transient disconnect followed by switching to Bob
+    const aliceTaskAbort = vi.fn();
+    nimiActiveTasks.register(aliceTaskAbort);
+
+    await act(async () => {
+      fakeShell.dispatchEvent(
+        new CustomEvent('nimi:scope-change', {
+          detail: {
+            scope: null,
+            viewKey: 'acct:alice',
+            retained: true,
+            reason: 'transient-disconnect',
+          },
+        }),
+      );
+      await Promise.resolve();
+    });
+    expect(aliceTaskAbort).toHaveBeenCalledTimes(1);
+    expect(getNimiSessionState().viewKey).toBe('acct:alice');
+    expect(getNimiSessionState().backups.map(b => b.budgetName)).toEqual([
+      'Alice Ledger',
+    ]);
+
+    // Switch directly to Bob (aborting Alice's old scope as app-shell 0.27 does)
+    const aliceSecondTaskAbort = vi.fn();
+    nimiActiveTasks.register(aliceSecondTaskAbort);
+    aliceAbort.abort('session-changed');
+
+    await act(async () => {
+      fakeShell.dispatchEvent(
+        new CustomEvent('nimi:scope-change', {
+          detail: {
+            scope: bobScope,
+            viewKey: 'acct:bob',
+            retained: false,
+            reason: 'session-changed',
+          },
+        }),
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(aliceSecondTaskAbort).toHaveBeenCalledTimes(1);
+    const bobState = getNimiSessionState();
+    expect(bobState.connected).toBe(true);
+    expect(bobState.viewKey).toBe('acct:bob');
+    expect(bobState.backups.map(b => b.budgetName)).toEqual(['Bob Ledger']);
+    expect(bobState.lastConfirmedBackupAt).toBeNull();
+
+    // A stale on-demand response from Alice MUST NEVER overwrite Bob's backups
+    if (aliceSaved.ok) {
+      const staleApplied = applyNimiBackupsForViewKey({
+        viewKey: 'acct:alice',
+        startedWithViewKey: 'acct:alice',
+        backups: aliceSaved.data.backups,
+        scopeSignal: aliceScope.signal,
+      });
+      expect(staleApplied).toBe(false);
+    }
+    expect(getNimiSessionState().viewKey).toBe('acct:bob');
+    expect(getNimiSessionState().backups.map(b => b.budgetName)).toEqual([
+      'Bob Ledger',
+    ]);
+
+    // A delayed backup operation using an aborted scope MUST fail closed
+    setNimiRuntimeOverride(async () => ({ ok: true, scope: aliceScope }));
+    const abortedList = await listNimiBackupsOnDemand();
+    expect(abortedList.ok).toBe(false);
+    if (!abortedList.ok && 'error' in abortedList) {
+      expect(abortedList.error.message).toContain('session changed');
+    }
+
+    // Explicit sign-out clears Bob's state and rejects subsequent stale applies
+    await act(async () => {
+      fakeShell.dispatchEvent(
+        new CustomEvent('nimi:scope-change', {
+          detail: {
+            scope: null,
+            viewKey: null,
+            retained: false,
+            reason: 'signed-out',
+          },
+        }),
+      );
+      await Promise.resolve();
+    });
+    expect(getNimiSessionState().viewKey).toBeNull();
+    expect(getNimiSessionState().backups).toEqual([]);
+    if (bobSaved.ok) {
+      const staleAfterSignOut = applyNimiBackupsForViewKey({
+        viewKey: 'acct:bob',
+        startedWithViewKey: 'acct:bob',
+        backups: bobSaved.data.backups,
+      });
+      expect(staleAfterSignOut).toBe(false);
+    }
+    expect(getNimiSessionState().backups).toEqual([]);
   });
 
   it('uses official isNimiSlotReady helper for slot readiness checks', () => {
@@ -1037,5 +1265,950 @@ describe('Nimi PC Budget Archive Backups (storage.assets + SHA-256 integrity)', 
     expect(pills).toHaveLength(2);
     expect(pills[0].getAttribute('slot-id')).toBe('advisor');
     expect(pills[1].getAttribute('slot-id')).toBe('ocr');
+  });
+});
+
+function createSignedInSnapshot(options: {
+  readonly identityViewKey: string;
+  readonly accountId: string;
+  readonly scope: NimiAppScope | null;
+  readonly webViewKey?: string | null;
+  readonly runtimeStatus?: 'connected' | 'recovering' | 'disconnected';
+  readonly runtimeReason?: 'manual-disconnect' | 'signed-out';
+  readonly pendingRevocation?: boolean;
+  readonly issueReasonCode?: string;
+}): NimiAppSessionSnapshot {
+  const identityAbort = new AbortController();
+  const runtimeStatus =
+    options.runtimeStatus ?? (options.scope ? 'connected' : 'disconnected');
+  return {
+    identity: {
+      status: 'signed-in',
+      user: { displayName: options.accountId, accountId: options.accountId },
+      viewKey: options.identityViewKey,
+      signal: identityAbort.signal,
+    },
+    runtime:
+      runtimeStatus === 'connected' && options.scope
+        ? { status: 'connected', scope: options.scope }
+        : runtimeStatus === 'recovering'
+          ? { status: 'recovering' }
+          : {
+              status: 'disconnected',
+              ...(options.runtimeReason
+                ? { reason: options.runtimeReason }
+                : {}),
+            },
+    busy: 'none',
+    issue: options.issueReasonCode
+      ? {
+          area: 'runtime',
+          message: options.issueReasonCode,
+          reasonCode: options.issueReasonCode,
+        }
+      : null,
+    pendingRevocation: options.pendingRevocation ?? false,
+    webView: options.webViewKey
+      ? { viewKey: options.webViewKey, scope: options.scope }
+      : null,
+  };
+}
+
+function createSignedOutSnapshot(options?: {
+  readonly explicitReason?: boolean;
+  readonly busy?: 'none' | 'sign-out';
+  readonly pendingRevocation?: boolean;
+  readonly issueReasonCode?: string;
+}): NimiAppSessionSnapshot {
+  return {
+    identity: { status: 'signed-out' },
+    runtime: {
+      status: 'disconnected',
+      ...(options?.explicitReason ? { reason: 'signed-out' as const } : {}),
+    },
+    busy: options?.busy ?? 'none',
+    issue: options?.issueReasonCode
+      ? {
+          area: 'identity',
+          message: options.issueReasonCode,
+          reasonCode: options.issueReasonCode,
+        }
+      : null,
+    pendingRevocation: options?.pendingRevocation ?? false,
+    webView: null,
+  };
+}
+
+type MutableMockShell = EventTarget & {
+  scope: NimiAppScope | null;
+  snapshot: NimiAppSessionSnapshot;
+  openCenter: ReturnType<typeof vi.fn>;
+};
+
+function createMutableMockShell(
+  initialSnapshot: NimiAppSessionSnapshot,
+  initialScope: NimiAppScope | null = null,
+): MutableMockShell {
+  return Object.assign(new EventTarget(), {
+    scope: initialScope,
+    snapshot: initialSnapshot,
+    openCenter: vi.fn(),
+  });
+}
+
+function createDrawerTestStore(budget?: {
+  readonly id: string;
+  readonly budgetName: string;
+}) {
+  const queryClient = createTestQueryClient();
+  const store = configureTestAppStore({
+    queryClient,
+  });
+  if (budget) {
+    store.dispatch(
+      mergeLocalPrefs({
+        id: budget.id,
+        budgetName: budget.budgetName,
+      }),
+    );
+  }
+  return { store, queryClient };
+}
+
+describe('Hosted Web & Desktop @nimiplatform/app-shell@0.27.0 viewKey & state-change regressions', () => {
+  it('resolves stable webView.viewKey on Hosted Web, scope.viewKey on Desktop, and never bleeds foreign retained webView', () => {
+    const { scope: scope1 } = createMockScope({ viewKey: 'connection-1' });
+    const { scope: scope2 } = createMockScope({ viewKey: 'connection-2' });
+
+    const hostedSnapshot = createSignedInSnapshot({
+      identityViewKey: 'identity-1',
+      accountId: 'acct-alice',
+      scope: scope1,
+      webViewKey: 'web-1-1',
+    });
+    const hostedShell = createMutableMockShell(hostedSnapshot, scope1);
+
+    expect(
+      resolveActiveNimiViewKey(
+        scope1,
+        hostedShell as unknown as NimiShellElement,
+      ),
+    ).toBe('web-1-1');
+
+    // Foreign scope2 MUST NOT pick up scope1's webView ('web-1-1')
+    expect(
+      resolveActiveNimiViewKey(
+        scope2,
+        hostedShell as unknown as NimiShellElement,
+      ),
+    ).toBe('connection-2');
+
+    // Stale retained disconnected webView (scope: null) MUST NOT bleed into live scope2
+    const retainedOtherShell = createMutableMockShell(
+      createSignedInSnapshot({
+        identityViewKey: 'identity-1',
+        accountId: 'acct-alice',
+        scope: null,
+        webViewKey: 'web-1-1',
+        runtimeStatus: 'recovering',
+      }),
+      null,
+    );
+    expect(
+      resolveActiveNimiViewKey(
+        scope2,
+        retainedOtherShell as unknown as NimiShellElement,
+      ),
+    ).toBe('connection-2');
+
+    // Desktop (webView === null) uses scope.viewKey
+    const desktopShell = createMutableMockShell(
+      createSignedInSnapshot({
+        identityViewKey: 'identity-1',
+        accountId: 'acct-desktop',
+        scope: scope1,
+        webViewKey: null,
+      }),
+      scope1,
+    );
+    expect(
+      resolveActiveNimiViewKey(
+        scope1,
+        desktopShell as unknown as NimiShellElement,
+      ),
+    ).toBe('connection-1');
+  });
+
+  it('handles Hosted Web late attach / nimi:ready and full Refresh/Save/Restore/Delete PC Backup lifecycle with distinct app-shell@0.27.0 keys', async () => {
+    const storage = createMemoryStorage();
+    const { scope: scope1 } = createMockScope({
+      viewKey: 'connection-1',
+      storage,
+    });
+    const connectedSnapshot = createSignedInSnapshot({
+      identityViewKey: 'identity-1',
+      accountId: 'acct-alice',
+      scope: scope1,
+      webViewKey: 'web-1-1',
+    });
+
+    // Late attach: shell starts disconnected when NimiSessionBridge mounts, then emits nimi:ready
+    const fakeShell = createMutableMockShell(createSignedOutSnapshot(), null);
+    setNimiShellOverride(fakeShell as unknown as NimiShellElement);
+    setNimiRuntimeOverride(async () => ({ ok: true, scope: scope1 }));
+
+    const exportZipBytes = new Uint8Array([80, 75, 3, 4, 10, 20, 30, 40]);
+    const importBudgetSpy = vi.fn(async () => ({}));
+    await installMockActualHandlers({
+      'export-budget': async () => ({ data: exportZipBytes }),
+      'import-budget': importBudgetSpy,
+      'close-budget': async () => ({}),
+      'get-budgets': async () => [],
+      'get-remote-files': async () => [],
+      'load-prefs': async () => ({
+        id: 'budget-hosted-1',
+        budgetName: 'Hosted Family',
+      }),
+      'load-global-prefs': async () => ({}),
+      'preferences/get': async () => ({}),
+      'api/budget-month': async () => ({
+        month: '2026-12',
+        totalIncome: 0,
+        totalBudgeted: 0,
+        totalSpent: 0,
+        toBudget: 0,
+        categoryGroups: [],
+      }),
+      'get-accounts': async () => [],
+      'get-categories': async () => ({ grouped: [], list: [] }),
+      query: async () => ({ data: [], dependencies: [] }),
+    });
+
+    const { store, queryClient } = createDrawerTestStore({
+      id: 'budget-hosted-1',
+      budgetName: 'Hosted Family',
+    });
+
+    openNimiAssistant('backups');
+    render(
+      <TestProviders store={store} queryClient={queryClient}>
+        <MemoryRouter>
+          <NimiSessionBridge />
+          <NimiAssistantDrawer />
+        </MemoryRouter>
+      </TestProviders>,
+    );
+
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    // Emit nimi:ready with distinct identity-1 / web-1-1 / connection-1 keys
+    fakeShell.scope = scope1;
+    fakeShell.snapshot = connectedSnapshot;
+    await act(async () => {
+      fakeShell.dispatchEvent(
+        new CustomEvent('nimi:ready', {
+          detail: {
+            shell: fakeShell as unknown as NimiShellElement,
+            snapshot: connectedSnapshot,
+          },
+        }),
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    // Must seed stable web-1-1, NOT connection-1 or identity-1
+    expect(getNimiSessionState().connected).toBe(true);
+    expect(getNimiSessionState().viewKey).toBe('web-1-1');
+
+    // 1. Save Backup to Nimi PC via drawer button
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Save Backup to Nimi PC' }),
+    );
+    await waitFor(() => {
+      expect(getNimiSessionState().backups).toHaveLength(1);
+    });
+    expect(getNimiSessionState().viewKey).toBe('web-1-1');
+    expect(getNimiSessionState().lastConfirmedBackupAt).not.toBeNull();
+    expect(
+      screen.getByText(/Saved verified backup/i),
+    ).toBeTruthy();
+
+    // 2. Refresh List via drawer button
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh List' }));
+    await waitFor(() => {
+      expect(getNimiSessionState().backupsLoading).toBe(false);
+    });
+    expect(getNimiSessionState().backups).toHaveLength(1);
+    expect(getNimiSessionState().viewKey).toBe('web-1-1');
+
+    // 3. Restore Backup via drawer button (two-step confirm) — MUST NOT false-cancel on Hosted Web
+    fireEvent.click(screen.getByRole('button', { name: 'Restore' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm Restore' }));
+    await waitFor(() => {
+      expect(
+        screen.getByText(/Restored "Hosted Family" after SHA-256/i),
+      ).toBeTruthy();
+    });
+    expect(importBudgetSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        filename: 'Hosted Family.zip',
+        type: 'actual',
+      }),
+    );
+
+    // 4. Delete Backup via drawer button
+    fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
+    await waitFor(() => {
+      expect(getNimiSessionState().backups).toHaveLength(0);
+    });
+
+    // 5. Refresh whose response is rejected by applyNimiBackupsForViewKey MUST still clear backupsLoading in finally
+    const foreignStorage = createMemoryStorage();
+    const { scope: staleScope } = createMockScope({
+      viewKey: 'connection-foreign',
+      storage: foreignStorage,
+    });
+    setNimiRuntimeOverride(async () => ({ ok: true, scope: staleScope }));
+    // Seed a backup in foreignStorage so we also assert it NEVER overwrites active backups
+    await saveBudgetBackupToNimiPC({
+      budgetId: 'b-foreign',
+      budgetName: 'Foreign Account Budget',
+      zipBytes: new Uint8Array([80, 75, 3, 4, 99, 99]),
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh List' }));
+    await waitFor(() => {
+      expect(getNimiSessionState().backupsLoading).toBe(false);
+    });
+    expect(getNimiSessionState().viewKey).toBe('web-1-1');
+    expect(getNimiSessionState().backups).toEqual([]);
+  });
+
+  it('seeds stable webView.viewKey on initial passive hydration when shell.scope is already connected', async () => {
+    const storage = createMemoryStorage();
+    const { scope: scope1 } = createMockScope({
+      viewKey: 'connection-1',
+      storage,
+    });
+    const snapshot = createSignedInSnapshot({
+      identityViewKey: 'identity-1',
+      accountId: 'acct-alice',
+      scope: scope1,
+      webViewKey: 'web-1-1',
+    });
+    const fakeShell = createMutableMockShell(snapshot, scope1);
+    setNimiShellOverride(fakeShell as unknown as NimiShellElement);
+
+    render(<NimiSessionBridge />);
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(getNimiSessionState().connected).toBe(true);
+    expect(getNimiSessionState().viewKey).toBe('web-1-1');
+  });
+
+  it('preserves backups without false account-switch abort across Hosted Web retained transient disconnect and reconnect (connection-1 -> connection-2)', async () => {
+    const storage = createMemoryStorage();
+    const { scope: scope1, abortController: abort1 } = createMockScope({
+      viewKey: 'connection-1',
+      storage,
+    });
+    const { scope: scope2 } = createMockScope({
+      viewKey: 'connection-2',
+      storage,
+    });
+
+    const connected1 = createSignedInSnapshot({
+      identityViewKey: 'identity-1',
+      accountId: 'acct-alice',
+      scope: scope1,
+      webViewKey: 'web-1-1',
+    });
+    const fakeShell = createMutableMockShell(connected1, scope1);
+    setNimiShellOverride(fakeShell as unknown as NimiShellElement);
+    setNimiRuntimeOverride(async () => ({ ok: true, scope: scope1 }));
+
+    const saved1 = await saveBudgetBackupToNimiPC({
+      budgetId: 'b-1',
+      budgetName: 'Alice Budget',
+      zipBytes: new Uint8Array([80, 75, 3, 4, 1, 2]),
+    });
+    expect(saved1.ok).toBe(true);
+    if (saved1.ok) {
+      expect(saved1.viewKey).toBe('web-1-1');
+    }
+
+    render(<NimiSessionBridge />);
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(getNimiSessionState().viewKey).toBe('web-1-1');
+    expect(getNimiSessionState().backups.map(b => b.budgetName)).toEqual([
+      'Alice Budget',
+    ]);
+    const epochBeforeDrop = getNimiSessionState().privateResetEpoch;
+
+    // Transient disconnect: scope becomes null, webView retained as 'web-1-1'
+    const taskDuringDrop = vi.fn();
+    nimiActiveTasks.register(taskDuringDrop);
+    abort1.abort('transient-disconnect');
+    const recoveringSnapshot = createSignedInSnapshot({
+      identityViewKey: 'identity-1',
+      accountId: 'acct-alice',
+      scope: null,
+      webViewKey: 'web-1-1',
+      runtimeStatus: 'recovering',
+    });
+    fakeShell.scope = null;
+    fakeShell.snapshot = recoveringSnapshot;
+
+    await act(async () => {
+      fakeShell.dispatchEvent(
+        new CustomEvent('nimi:disconnected', {
+          detail: { manual: false, retained: true },
+        }),
+      );
+      fakeShell.dispatchEvent(
+        new CustomEvent('nimi:scope-change', {
+          detail: {
+            scope: null,
+            viewKey: 'web-1-1',
+            retained: true,
+            reason: 'transient-disconnect',
+          },
+        }),
+      );
+      fakeShell.dispatchEvent(
+        new CustomEvent('nimi:state-change', {
+          detail: { snapshot: recoveringSnapshot },
+        }),
+      );
+      await Promise.resolve();
+    });
+
+    expect(taskDuringDrop).toHaveBeenCalledTimes(1);
+    expect(getNimiSessionState().connected).toBe(false);
+    expect(getNimiSessionState().viewKey).toBe('web-1-1');
+    expect(getNimiSessionState().backups.map(b => b.budgetName)).toEqual([
+      'Alice Budget',
+    ]);
+    expect(getNimiSessionState().privateResetEpoch).toBe(epochBeforeDrop);
+
+    // Reconnect with new connection-2 under the SAME stable web-1-1
+    const connected2 = createSignedInSnapshot({
+      identityViewKey: 'identity-1',
+      accountId: 'acct-alice',
+      scope: scope2,
+      webViewKey: 'web-1-1',
+    });
+    fakeShell.scope = scope2;
+    fakeShell.snapshot = connected2;
+    setNimiRuntimeOverride(async () => ({ ok: true, scope: scope2 }));
+
+    const sentinelTask = vi.fn();
+    nimiActiveTasks.register(sentinelTask);
+
+    await act(async () => {
+      fakeShell.dispatchEvent(
+        new CustomEvent('nimi:scope-change', {
+          detail: {
+            scope: scope2,
+            viewKey: 'web-1-1',
+            retained: true,
+            reason: 'connected',
+          },
+        }),
+      );
+      fakeShell.dispatchEvent(
+        new CustomEvent('nimi:state-change', {
+          detail: { snapshot: connected2 },
+        }),
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    // Must NOT treat connection-1 -> connection-2 under web-1-1 as an account switch
+    expect(sentinelTask).not.toHaveBeenCalled();
+    expect(getNimiSessionState().connected).toBe(true);
+    expect(getNimiSessionState().viewKey).toBe('web-1-1');
+    expect(getNimiSessionState().backups.map(b => b.budgetName)).toEqual([
+      'Alice Budget',
+    ]);
+
+    // Subsequent on-demand refresh with connection-2 resolves web-1-1 and applies cleanly
+    const refreshed = await listNimiBackupsOnDemand();
+    expect(refreshed.ok).toBe(true);
+    if (refreshed.ok) {
+      expect(refreshed.viewKey).toBe('web-1-1');
+      expect(
+        applyNimiBackupsForViewKey({
+          viewKey: refreshed.viewKey,
+          startedWithViewKey: 'web-1-1',
+          backups: refreshed.data,
+          scopeSignal: refreshed.scopeSignal,
+        }),
+      ).toBe(true);
+    }
+  });
+
+  it('aborts in-flight work and isolates backups on Hosted Web cross-account switch (web-1-1 -> web-2-1)', async () => {
+    const aliceStorage = createMemoryStorage();
+    const bobStorage = createMemoryStorage();
+    const { scope: aliceScope, abortController: aliceAbort } = createMockScope({
+      viewKey: 'connection-1',
+      storage: aliceStorage,
+    });
+    const { scope: bobScope } = createMockScope({
+      viewKey: 'connection-2',
+      storage: bobStorage,
+    });
+
+    const aliceSnapshot = createSignedInSnapshot({
+      identityViewKey: 'identity-1',
+      accountId: 'acct-alice',
+      scope: aliceScope,
+      webViewKey: 'web-1-1',
+    });
+    const fakeShell = createMutableMockShell(aliceSnapshot, aliceScope);
+    setNimiShellOverride(fakeShell as unknown as NimiShellElement);
+
+    setNimiRuntimeOverride(async () => ({ ok: true, scope: aliceScope }));
+    const aliceSaved = await saveBudgetBackupToNimiPC({
+      budgetId: 'b-alice',
+      budgetName: 'Alice Private Budget',
+      zipBytes: new Uint8Array([80, 75, 3, 4, 7, 8]),
+    });
+    expect(aliceSaved.ok).toBe(true);
+    if (aliceSaved.ok) {
+      expect(aliceSaved.viewKey).toBe('web-1-1');
+    }
+
+    const bobSnapshot = createSignedInSnapshot({
+      identityViewKey: 'identity-2',
+      accountId: 'acct-bob',
+      scope: bobScope,
+      webViewKey: 'web-2-1',
+    });
+    // Seed Bob storage
+    fakeShell.scope = bobScope;
+    fakeShell.snapshot = bobSnapshot;
+    setNimiRuntimeOverride(async () => ({ ok: true, scope: bobScope }));
+    const bobSaved = await saveBudgetBackupToNimiPC({
+      budgetId: 'b-bob',
+      budgetName: 'Bob Private Budget',
+      zipBytes: new Uint8Array([80, 75, 3, 4, 9, 10]),
+    });
+    expect(bobSaved.ok).toBe(true);
+    if (bobSaved.ok) {
+      expect(bobSaved.viewKey).toBe('web-2-1');
+    }
+
+    // Mount bridge starting on Alice (web-1-1)
+    fakeShell.scope = aliceScope;
+    fakeShell.snapshot = aliceSnapshot;
+    render(<NimiSessionBridge />);
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(getNimiSessionState().viewKey).toBe('web-1-1');
+    expect(getNimiSessionState().backups.map(b => b.budgetName)).toEqual([
+      'Alice Private Budget',
+    ]);
+
+    // Switch to Bob (web-2-1)
+    const aliceTask = vi.fn();
+    nimiActiveTasks.register(aliceTask);
+    aliceAbort.abort('session-changed');
+    fakeShell.scope = bobScope;
+    fakeShell.snapshot = bobSnapshot;
+
+    await act(async () => {
+      fakeShell.dispatchEvent(
+        new CustomEvent('nimi:scope-change', {
+          detail: {
+            scope: bobScope,
+            viewKey: 'web-2-1',
+            retained: false,
+            reason: 'session-changed',
+          },
+        }),
+      );
+      fakeShell.dispatchEvent(
+        new CustomEvent('nimi:state-change', {
+          detail: { snapshot: bobSnapshot },
+        }),
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(aliceTask).toHaveBeenCalledTimes(1);
+    expect(getNimiSessionState().viewKey).toBe('web-2-1');
+    expect(getNimiSessionState().backups.map(b => b.budgetName)).toEqual([
+      'Bob Private Budget',
+    ]);
+
+    // Stale Alice apply MUST be rejected
+    if (aliceSaved.ok) {
+      expect(
+        applyNimiBackupsForViewKey({
+          viewKey: aliceSaved.viewKey,
+          startedWithViewKey: 'web-1-1',
+          backups: aliceSaved.data.backups,
+        }),
+      ).toBe(false);
+    }
+    expect(getNimiSessionState().backups.map(b => b.budgetName)).toEqual([
+      'Bob Private Budget',
+    ]);
+  });
+
+  it('clears revocation lock and resets drawer backup UI via nimi:state-change explicit signed-out after manual-disconnect or revoked, while keeping pendingRevocation locked and Desktop same-tick consistent', async () => {
+    const storage = createMemoryStorage();
+    const { scope: scope1 } = createMockScope({
+      viewKey: 'connection-1',
+      storage,
+    });
+    const connectedSnapshot = createSignedInSnapshot({
+      identityViewKey: 'identity-1',
+      accountId: 'acct-alice',
+      scope: scope1,
+      webViewKey: 'web-1-1',
+    });
+    const fakeShell = createMutableMockShell(connectedSnapshot, scope1);
+    setNimiShellOverride(fakeShell as unknown as NimiShellElement);
+    setNimiRuntimeOverride(async () => ({ ok: true, scope: scope1 }));
+
+    await saveBudgetBackupToNimiPC({
+      budgetId: 'b-1',
+      budgetName: 'Alice Ledger',
+      zipBytes: new Uint8Array([80, 75, 3, 4, 1, 2]),
+    });
+
+    await installMockActualHandlers({
+      'api/budget-month': async () => ({
+        month: '2026-12',
+        totalIncome: 0,
+        totalBudgeted: 0,
+        totalSpent: 0,
+        toBudget: 0,
+        categoryGroups: [],
+      }),
+      'get-accounts': async () => [],
+      'get-categories': async () => ({ grouped: [], list: [] }),
+      query: async () => ({ data: [], dependencies: [] }),
+    });
+    const { store, queryClient } = createDrawerTestStore({
+      id: 'b-1',
+      budgetName: 'Alice Ledger',
+    });
+
+    openNimiAssistant('backups');
+    render(
+      <TestProviders store={store} queryClient={queryClient}>
+        <MemoryRouter>
+          <NimiSessionBridge />
+          <NimiAssistantDrawer />
+        </MemoryRouter>
+      </TestProviders>,
+    );
+
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(getNimiSessionState().viewKey).toBe('web-1-1');
+    expect(getNimiSessionState().backups).toHaveLength(1);
+
+    // 1. manual-disconnect -> nimi:scope-change + nimi:disconnected + nimi:state-change
+    const manualDisconnectSnapshot = createSignedInSnapshot({
+      identityViewKey: 'identity-1',
+      accountId: 'acct-alice',
+      scope: null,
+      webViewKey: null,
+      runtimeStatus: 'disconnected',
+      runtimeReason: 'manual-disconnect',
+    });
+    fakeShell.scope = null;
+    fakeShell.snapshot = manualDisconnectSnapshot;
+
+    await act(async () => {
+      fakeShell.dispatchEvent(
+        new CustomEvent('nimi:scope-change', {
+          detail: {
+            scope: null,
+            viewKey: null,
+            retained: false,
+            reason: 'manual-disconnect',
+          },
+        }),
+      );
+      fakeShell.dispatchEvent(
+        new CustomEvent('nimi:disconnected', {
+          detail: { manual: true, retained: false },
+        }),
+      );
+      fakeShell.dispatchEvent(
+        new CustomEvent('nimi:state-change', {
+          detail: { snapshot: manualDisconnectSnapshot },
+        }),
+      );
+      await Promise.resolve();
+    });
+
+    expect(getNimiSessionState().viewKey).toBeNull();
+    expect(getNimiSessionState().backups).toEqual([]);
+    expect(getNimiSessionState().revocationLocked).toBe(false);
+    const epochAfterManualDisconnect = getNimiSessionState().privateResetEpoch;
+    expect(epochAfterManualDisconnect).toBe(1);
+
+    // Trigger an account-scoped backup error in the drawer WHILE viewKey is ALREADY null
+    setNimiRuntimeOverride(async () => {
+      throw new Error('Stale backup error before sign-out');
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh List' }));
+    await waitFor(() => {
+      expect(
+        screen.getByText('Stale backup error before sign-out'),
+      ).toBeTruthy();
+    });
+
+    // Now emit nimi:state-change-ONLY explicit signed-out (scope & viewKey were already null!)
+    const explicitSignedOut = createSignedOutSnapshot({
+      explicitReason: true,
+      busy: 'sign-out',
+    });
+    fakeShell.snapshot = explicitSignedOut;
+
+    await act(async () => {
+      fakeShell.dispatchEvent(
+        new CustomEvent('nimi:state-change', {
+          detail: { snapshot: explicitSignedOut },
+        }),
+      );
+      await Promise.resolve();
+    });
+
+    expect(getNimiSessionState().revocationLocked).toBe(false);
+    expect(getNimiSessionState().viewKey).toBeNull();
+    expect(getNimiSessionState().privateResetEpoch).toBe(
+      epochAfterManualDisconnect + 1,
+    );
+    await waitFor(() => {
+      expect(
+        screen.queryByText('Stale backup error before sign-out'),
+      ).toBeNull();
+    });
+
+    // 2. Reconnect, then revoke (unexpected sign-out: nimi:revoked + nimi:scope-change + same-tick nimi:state-change)
+    const { scope: scope2 } = createMockScope({
+      viewKey: 'connection-2',
+      storage,
+    });
+    const reconnectedSnapshot = createSignedInSnapshot({
+      identityViewKey: 'identity-2',
+      accountId: 'acct-alice',
+      scope: scope2,
+      webViewKey: 'web-2-1',
+    });
+    fakeShell.scope = scope2;
+    fakeShell.snapshot = reconnectedSnapshot;
+    await act(async () => {
+      fakeShell.dispatchEvent(
+        new CustomEvent('nimi:scope-change', {
+          detail: {
+            scope: scope2,
+            viewKey: 'web-2-1',
+            retained: false,
+            reason: 'connected',
+          },
+        }),
+      );
+      fakeShell.dispatchEvent(
+        new CustomEvent('nimi:state-change', {
+          detail: { snapshot: reconnectedSnapshot },
+        }),
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(getNimiSessionState().viewKey).toBe('web-2-1');
+    expect(getNimiSessionState().revocationLocked).toBe(false);
+
+    const unexpectedRevokeSnapshot = createSignedOutSnapshot({
+      explicitReason: false,
+    });
+    fakeShell.scope = null;
+    fakeShell.snapshot = unexpectedRevokeSnapshot;
+
+    await act(async () => {
+      fakeShell.dispatchEvent(
+        new CustomEvent('nimi:revoked', {
+          detail: { reasonCode: undefined },
+        }),
+      );
+      fakeShell.dispatchEvent(
+        new CustomEvent('nimi:scope-change', {
+          detail: {
+            scope: null,
+            viewKey: null,
+            retained: false,
+            reason: 'revoked',
+          },
+        }),
+      );
+      fakeShell.dispatchEvent(
+        new CustomEvent('nimi:state-change', {
+          detail: { snapshot: unexpectedRevokeSnapshot },
+        }),
+      );
+      await Promise.resolve();
+    });
+
+    // Same-tick nimi:state-change MUST NOT clear revocation lock
+    expect(getNimiSessionState().revocationLocked).toBe(true);
+    expect(getNimiSessionState().viewKey).toBeNull();
+    expect(getNimiSessionState().backups).toEqual([]);
+    const epochAfterRevoke = getNimiSessionState().privateResetEpoch;
+
+    // Stale apply MUST fail while revocation-locked
+    expect(
+      applyNimiBackupsForViewKey({
+        viewKey: 'web-2-1',
+        startedWithViewKey: null,
+        backups: [],
+      }),
+    ).toBe(false);
+
+    // Failed server revocation (pendingRevocation: true WITH explicit signed-out) MUST stay locked!
+    const failedServerRevocation = createSignedOutSnapshot({
+      explicitReason: true,
+      pendingRevocation: true,
+      issueReasonCode: 'REALM_UNAVAILABLE',
+    });
+    fakeShell.snapshot = failedServerRevocation;
+    await act(async () => {
+      fakeShell.dispatchEvent(
+        new CustomEvent('nimi:state-change', {
+          detail: { snapshot: failedServerRevocation },
+        }),
+      );
+      await Promise.resolve();
+    });
+    expect(getNimiSessionState().revocationLocked).toBe(true);
+
+    // Trigger drawer backup error while revoked & viewKey === null
+    setNimiRuntimeOverride(async () => {
+      throw new Error('Error shown while revoked');
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh List' }));
+    await waitFor(() => {
+      expect(screen.getByText('Error shown while revoked')).toBeTruthy();
+    });
+
+    // Successful nimi:state-change-ONLY explicit signed-out (pendingRevocation: false) clears lock & UI error!
+    const completedExplicitSignOut = createSignedOutSnapshot({
+      explicitReason: true,
+      pendingRevocation: false,
+    });
+    fakeShell.snapshot = completedExplicitSignOut;
+    await act(async () => {
+      fakeShell.dispatchEvent(
+        new CustomEvent('nimi:state-change', {
+          detail: { snapshot: completedExplicitSignOut },
+        }),
+      );
+      await Promise.resolve();
+    });
+
+    expect(getNimiSessionState().revocationLocked).toBe(false);
+    expect(getNimiSessionState().viewKey).toBeNull();
+    expect(getNimiSessionState().backups).toEqual([]);
+    expect(getNimiSessionState().privateResetEpoch).toBe(epochAfterRevoke + 1);
+    await waitFor(() => {
+      expect(screen.queryByText('Error shown while revoked')).toBeNull();
+    });
+
+    // 3. Desktop (webView === null) same-tick nimi:scope-change + nimi:state-change has NO double-clear or spurious account-switch
+    const { scope: desktopScope } = createMockScope({
+      viewKey: 'connection-10',
+      storage,
+    });
+    const desktopConnected = createSignedInSnapshot({
+      identityViewKey: 'identity-10',
+      accountId: 'acct-desktop',
+      scope: desktopScope,
+      webViewKey: null,
+    });
+    fakeShell.scope = desktopScope;
+    fakeShell.snapshot = desktopConnected;
+
+    const desktopTask = vi.fn();
+    nimiActiveTasks.register(desktopTask);
+
+    await act(async () => {
+      fakeShell.dispatchEvent(
+        new CustomEvent('nimi:scope-change', {
+          detail: {
+            scope: desktopScope,
+            viewKey: 'connection-10',
+            retained: false,
+            reason: 'connected',
+          },
+        }),
+      );
+      fakeShell.dispatchEvent(
+        new CustomEvent('nimi:state-change', {
+          detail: { snapshot: desktopConnected },
+        }),
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(desktopTask).not.toHaveBeenCalled();
+    expect(getNimiSessionState().connected).toBe(true);
+    expect(getNimiSessionState().viewKey).toBe('connection-10');
+    expect(getNimiSessionState().backups).toHaveLength(1);
+    const epochBeforeDesktopSignOut = getNimiSessionState().privateResetEpoch;
+
+    // Desktop direct sign-out: scope-change + same-tick state-change increments privateResetEpoch ONCE
+    const desktopSignedOut = createSignedOutSnapshot({ explicitReason: true });
+    fakeShell.scope = null;
+    fakeShell.snapshot = desktopSignedOut;
+    await act(async () => {
+      fakeShell.dispatchEvent(
+        new CustomEvent('nimi:scope-change', {
+          detail: {
+            scope: null,
+            viewKey: null,
+            retained: false,
+            reason: 'signed-out',
+          },
+        }),
+      );
+      fakeShell.dispatchEvent(
+        new CustomEvent('nimi:state-change', {
+          detail: { snapshot: desktopSignedOut },
+        }),
+      );
+      await Promise.resolve();
+    });
+
+    expect(getNimiSessionState().connected).toBe(false);
+    expect(getNimiSessionState().viewKey).toBeNull();
+    expect(getNimiSessionState().backups).toEqual([]);
+    expect(getNimiSessionState().revocationLocked).toBe(false);
+    expect(getNimiSessionState().privateResetEpoch).toBe(
+      epochBeforeDesktopSignOut + 1,
+    );
   });
 });

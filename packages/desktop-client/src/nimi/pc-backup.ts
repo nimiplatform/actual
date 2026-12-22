@@ -9,7 +9,12 @@ import {
 } from '@nimiplatform/sdk/app';
 import type { JsonValue } from '@nimiplatform/sdk/types';
 
-import { guardNimiRuntime, isNimiConnectionRequiredResult } from './runtime';
+import {
+  getActiveNimiShell,
+  guardNimiRuntime,
+  isNimiConnectionRequiredResult,
+  resolveActiveNimiViewKey,
+} from './runtime';
 
 export const NIMI_BACKUPS_INDEX_PATH = 'actual/v1/backups-index.json';
 export const NIMI_BACKUPS_ASSET_PREFIX = 'actual/v1/backups/';
@@ -35,7 +40,12 @@ export interface NimiBackupsIndex {
 }
 
 export type NimiBackupActionResult<T> =
-  | { readonly ok: true; readonly data: T }
+  | {
+      readonly ok: true;
+      readonly data: T;
+      readonly viewKey?: string;
+      readonly scopeSignal?: AbortSignal;
+    }
   | { readonly ok: false; readonly blocked: NimiRequireRuntimeBlockedResult }
   | { readonly ok: false; readonly error: Error };
 
@@ -212,9 +222,28 @@ export async function listNimiBackupsOnDemand(): Promise<
     }
     return { ok: false, error: new Error('Nimi PC storage unavailable.') };
   }
+  if (guard.scope.signal.aborted) {
+    return {
+      ok: false,
+      error: new Error('Nimi session changed before the backup list loaded.'),
+    };
+  }
+  const resolvedViewKey =
+    resolveActiveNimiViewKey(guard.scope, getActiveNimiShell()) ?? undefined;
   try {
     const backups = await readIndexFromStorage(guard.scope.client.storage);
-    return { ok: true, data: backups };
+    if (guard.scope.signal.aborted) {
+      return {
+        ok: false,
+        error: new Error('Nimi session changed before the backup list loaded.'),
+      };
+    }
+    return {
+      ok: true,
+      data: backups,
+      viewKey: resolvedViewKey,
+      scopeSignal: guard.scope.signal,
+    };
   } catch (error) {
     return {
       ok: false,
@@ -257,6 +286,14 @@ export async function saveBudgetBackupToNimiPC(input: {
   }
 
   const storage = guard.scope.client.storage;
+  if (guard.scope.signal.aborted) {
+    return {
+      ok: false,
+      error: new Error('Nimi session changed before the backup could be saved.'),
+    };
+  }
+  const resolvedViewKey =
+    resolveActiveNimiViewKey(guard.scope, getActiveNimiShell()) ?? undefined;
   const now = new Date().toISOString();
   const cleanName = input.budgetName.trim() || 'Actual Budget';
   const cleanNote = (input.note ?? '').trim();
@@ -300,8 +337,26 @@ export async function saveBudgetBackupToNimiPC(input: {
       updatedAt: now,
     };
 
+    if (guard.scope.signal.aborted) {
+      return {
+        ok: false,
+        error: new Error(
+          'Nimi session changed before the backup could be confirmed.',
+        ),
+      };
+    }
+
     const nextBackups = [saved, ...existingList];
     await writeIndexToStorage(storage, nextBackups, now);
+
+    if (guard.scope.signal.aborted) {
+      return {
+        ok: false,
+        error: new Error(
+          'Nimi session changed before the backup could be confirmed.',
+        ),
+      };
+    }
 
     return {
       ok: true,
@@ -309,6 +364,8 @@ export async function saveBudgetBackupToNimiPC(input: {
         saved,
         backups: nextBackups.slice(0, MAX_RETAINED_BACKUPS),
       },
+      viewKey: resolvedViewKey,
+      scopeSignal: guard.scope.signal,
     };
   } catch (error) {
     return {
@@ -341,11 +398,30 @@ export async function downloadBudgetBackupFromNimiPC(
     return { ok: false, error: new Error('Nimi PC storage unavailable.') };
   }
 
+  if (guard.scope.signal.aborted) {
+    return {
+      ok: false,
+      error: new Error(
+        'Nimi session changed before the backup could be downloaded.',
+      ),
+    };
+  }
+  const resolvedViewKey =
+    resolveActiveNimiViewKey(guard.scope, getActiveNimiShell()) ?? undefined;
+
   try {
     const { bytes } = await readAssetBytes(
       guard.scope.client.storage.assets,
       meta.assetPath,
     );
+    if (guard.scope.signal.aborted) {
+      return {
+        ok: false,
+        error: new Error(
+          'Nimi session changed before the backup download completed.',
+        ),
+      };
+    }
     const actualSha256 = await computePrefixedSha256(bytes);
     if (actualSha256 !== meta.sha256) {
       throw new Error(
@@ -358,6 +434,8 @@ export async function downloadBudgetBackupFromNimiPC(
         meta,
         zipBytes: bytes,
       },
+      viewKey: resolvedViewKey,
+      scopeSignal: guard.scope.signal,
     };
   } catch (error) {
     return {
@@ -385,6 +463,16 @@ export async function deleteBudgetBackupFromNimiPC(
   }
 
   const storage = guard.scope.client.storage;
+  if (guard.scope.signal.aborted) {
+    return {
+      ok: false,
+      error: new Error(
+        'Nimi session changed before the backup could be deleted.',
+      ),
+    };
+  }
+  const resolvedViewKey =
+    resolveActiveNimiViewKey(guard.scope, getActiveNimiShell()) ?? undefined;
   try {
     try {
       await storage.assets.remove(meta.assetPath);
@@ -393,10 +481,31 @@ export async function deleteBudgetBackupFromNimiPC(
         throw error;
       }
     }
+    if (guard.scope.signal.aborted) {
+      return {
+        ok: false,
+        error: new Error(
+          'Nimi session changed before the backup index could be updated.',
+        ),
+      };
+    }
     const existingList = await readIndexFromStorage(storage);
     const nextBackups = existingList.filter(item => item.id !== meta.id);
     await writeIndexToStorage(storage, nextBackups, new Date().toISOString());
-    return { ok: true, data: nextBackups };
+    if (guard.scope.signal.aborted) {
+      return {
+        ok: false,
+        error: new Error(
+          'Nimi session changed before the backup deletion completed.',
+        ),
+      };
+    }
+    return {
+      ok: true,
+      data: nextBackups,
+      viewKey: resolvedViewKey,
+      scopeSignal: guard.scope.signal,
+    };
   } catch (error) {
     return {
       ok: false,

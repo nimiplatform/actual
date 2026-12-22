@@ -12,8 +12,5 @@ patchedDependencies:
   "vite-plugin-node-polyfills@0.28.0": ".yarn/patches/vite-plugin-node-polyfills-npm-0.28.0-bac39616ee.patch"
 overrides:
   "serialize-javascript": "^7.0.5"
-  "@nimiplatform/sdk": "file:../../../nimi/.local/tarballs/nimiplatform-sdk-0.26.0.tgz"
-  "@nimiplatform/app-shell": "file:../../../nimi/.local/tarballs/nimiplatform-app-shell-0.26.0.tgz"
-  "@nimiplatform/app-tools": "file:../../../nimi/.local/tarballs/nimiplatform-app-tools-0.17.0.tgz"
 onlyBuiltDependencies:
   - esbuild

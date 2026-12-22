@@ -8,6 +8,7 @@ import {
 } from '@nimiplatform/app-shell';
 import type {
   NimiAppScope,
+  NimiAppSessionSnapshot,
   NimiRequireRuntimeOptions,
   NimiRequireRuntimeResult,
   NimiShellElement,
@@ -49,6 +50,48 @@ export function getActiveNimiShell(): NimiShellElement | null {
 
 export function getPassiveNimiScope(): NimiAppScope | null {
   return getActiveNimiShell()?.scope ?? null;
+}
+
+/**
+ * Resolves the canonical session `viewKey` matching `@nimiplatform/app-shell@0.27.0`:
+ * - Hosted Web: prefers the stable `snapshot.webView.viewKey` (e.g. `"web-1-1"`)
+ *   over per-connection `scope.viewKey` (`"connection-1"` -> `"connection-2"`),
+ *   ONLY when `webView` belongs to the supplied live `scope` (preventing a
+ *   stale retained `webView` from another account from bleeding into a live scope).
+ * - Desktop (`webView === null`): uses `scope.viewKey`.
+ */
+export function resolveActiveNimiViewKey(
+  scope: NimiAppScope | null | undefined,
+  shell:
+    | Pick<NimiShellElement, 'scope' | 'snapshot'>
+    | null
+    | undefined = getActiveNimiShell(),
+  explicitViewKey?: string | null,
+  snapshotOverride?: NimiAppSessionSnapshot | null,
+): string | null {
+  if (typeof explicitViewKey === 'string' && explicitViewKey.length > 0) {
+    return explicitViewKey;
+  }
+
+  const snapshot = snapshotOverride ?? shell?.snapshot ?? null;
+  const webView = snapshot?.webView ?? null;
+
+  if (scope) {
+    if (
+      webView?.viewKey &&
+      (webView.scope === scope ||
+        (webView.scope == null && shell?.scope === scope))
+    ) {
+      return webView.viewKey;
+    }
+    return scope.viewKey ?? null;
+  }
+
+  if (explicitViewKey === null) {
+    return null;
+  }
+
+  return webView?.viewKey ?? null;
 }
 
 export async function waitForActiveNimiShell(

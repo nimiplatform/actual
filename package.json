@@ -35,6 +35,7 @@
     "start:storybook": "yarn workspace @actual-app/components start:storybook",
     "build": "pnpm --filter plugins-service run build && pnpm --filter @actual-app/web run build:nimi",
     "build:web": "pnpm --filter plugins-service run build && pnpm --filter @actual-app/web run build:nimi-web",
+    "build:web:release": "node scripts/build-web-release.mjs",
     "dev:web": "pnpm --filter @actual-app/web exec vite --mode nimi-web --host 127.0.0.1 --port 4414 --strictPort",
     "test:app": "pnpm --filter @actual-app/web exec vitest run src/nimi",
     "check": "nimi-app check",
@@ -81,8 +82,8 @@
     "dev:renderer": "node packages/desktop-client/node_modules/vite/bin/vite.js packages/desktop-client --mode nimi-desktop --host 127.0.0.1 --port 4414 --strictPort"
   },
   "dependencies": {
-    "@nimiplatform/sdk": "^0.26.0",
-    "@nimiplatform/app-shell": "^0.26.0"
+    "@nimiplatform/sdk": "^0.27.0",
+    "@nimiplatform/app-shell": "^0.27.0"
   },
   "devDependencies": {
     "@monorepo-utils/workspaces-to-typescript-project-references": "^2.11.0",
@@ -107,7 +108,7 @@
     "tsrs": "^7.1.0-beta.tsrs3",
     "typescript": "^6.0.3",
     "vitest": "^5.0.4",
-    "@nimiplatform/app-tools": "^0.17.0",
+    "@nimiplatform/app-tools": "^0.18.0",
     "@nimiplatform/nimi-coding": "^0.7.1"
   },
   "dependenciesMeta": {

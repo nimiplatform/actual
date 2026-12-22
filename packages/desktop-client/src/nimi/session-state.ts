@@ -9,13 +9,37 @@ import {
   listNimiBackupsPassive,
   type NimiBudgetBackupMeta,
 } from './pc-backup';
-import { nimiActiveTasks } from './runtime';
+import {
+  getActiveNimiShell,
+  nimiActiveTasks,
+  resolveActiveNimiViewKey,
+} from './runtime';
+
+const NIMI_REVOCATION_REASON_CODES = new Set<string>([
+  'RUNTIME_CLIENT_SOURCE_PAUSED',
+  'RUNTIME_CLIENT_NOT_ADMITTED',
+  'SOURCE_NOT_ALLOWED',
+  'RUNTIME_CLIENT_CONTEXT_INVALID',
+  'PRIMARY_RUNTIME_BINDING_CHANGED',
+  'RUNTIME_CLIENT_SOURCE_CHANGED',
+]);
+
+export function isNimiRevocationReasonCode(
+  reasonCode: string | null | undefined,
+): boolean {
+  return (
+    typeof reasonCode === 'string' &&
+    NIMI_REVOCATION_REASON_CODES.has(reasonCode)
+  );
+}
 
 export type NimiAssistantTab = 'insights' | 'parser' | 'backups';
 
 export interface NimiSessionState {
   readonly connected: boolean;
   readonly viewKey: string | null;
+  readonly revocationLocked: boolean;
+  readonly privateResetEpoch: number;
   readonly backups: readonly NimiBudgetBackupMeta[];
   readonly backupsLoading: boolean;
   readonly backupsError: string | null;
@@ -27,6 +51,8 @@ export interface NimiSessionState {
 export const INITIAL_NIMI_SESSION_STATE: NimiSessionState = {
   connected: false,
   viewKey: null,
+  revocationLocked: false,
+  privateResetEpoch: 0,
   backups: [],
   backupsLoading: false,
   backupsError: null,
@@ -124,7 +150,11 @@ export function isTransientScopeLoss(
   if (!context) {
     return true;
   }
-  if (context.reason === 'signed-out' || context.reason === 'revoked') {
+  if (
+    context.reason === 'signed-out' ||
+    context.reason === 'revoked' ||
+    context.reason === 'session-changed'
+  ) {
     return false;
   }
   if (
@@ -155,19 +185,94 @@ export function handleTransientNimiDisconnect(): void {
 }
 
 /**
- * Purges private in-memory Nimi PC backup metadata cache and aborts all
- * in-flight AI streams and OCR jobs. Called ONLY on explicit sign-out,
- * revocation, or `retained === false` scope loss. Never wipes active local
- * SQLite WASM budget state, open ledger, or local drafts.
+ * Clears the revocation lock without touching private caches when a user
+ * successfully re-establishes an admitted session.
+ */
+export function clearNimiRevocationLock(): void {
+  setNimiSessionState(prev =>
+    prev.revocationLocked ? { ...prev, revocationLocked: false } : prev,
+  );
+}
+
+/**
+ * Locks the session on revocation or failed server revocation
+ * (`pendingRevocation: true`), aborts all in-flight tasks, purges private
+ * in-memory backup metadata caches, and increments `privateResetEpoch` so UI
+ * surfaces clear account-scoped errors even if `viewKey` was already `null`.
+ */
+export function handleNimiRevoked(): void {
+  latestScopeEpoch += 1;
+  nimiActiveTasks.abortAll();
+  setNimiSessionState(prev => ({
+    ...INITIAL_NIMI_SESSION_STATE,
+    revocationLocked: true,
+    privateResetEpoch: prev.privateResetEpoch + 1,
+    assistantOpen: prev.assistantOpen,
+    assistantTab: prev.assistantTab,
+  }));
+}
+
+/**
+ * Purges private in-memory Nimi PC backup metadata cache, clears any
+ * revocation lock, increments `privateResetEpoch`, and aborts all in-flight AI
+ * streams and OCR jobs. Called ONLY on explicit sign-out or `retained === false`
+ * scope loss. Never wipes active local SQLite WASM budget state, open ledger,
+ * or local drafts.
  */
 export function clearNimiPrivateCacheOnSignOut(): void {
   latestScopeEpoch += 1;
   nimiActiveTasks.abortAll();
   setNimiSessionState(prev => ({
     ...INITIAL_NIMI_SESSION_STATE,
+    revocationLocked: false,
+    privateResetEpoch: prev.privateResetEpoch + 1,
     assistantOpen: prev.assistantOpen,
     assistantTab: prev.assistantTab,
   }));
+}
+
+/**
+ * Applies an on-demand Nimi PC backup result only if the originating scope has
+ * not been aborted, the session is not revocation-locked, and the view still
+ * matches the active account `viewKey`, preventing stale responses from leaking
+ * across sign-outs or account switches.
+ */
+export function applyNimiBackupsForViewKey(options: {
+  readonly viewKey: string | null | undefined;
+  readonly startedWithViewKey: string | null;
+  readonly backups: readonly NimiBudgetBackupMeta[];
+  readonly lastConfirmedBackupAt?: string | null;
+  readonly scopeSignal?: AbortSignal;
+}): boolean {
+  if (options.scopeSignal?.aborted || currentState.revocationLocked) {
+    return false;
+  }
+  const incomingViewKey = options.viewKey ?? null;
+  if (
+    options.startedWithViewKey !== null &&
+    currentState.viewKey !== options.startedWithViewKey
+  ) {
+    return false;
+  }
+  if (
+    currentState.viewKey !== null &&
+    incomingViewKey !== null &&
+    currentState.viewKey !== incomingViewKey
+  ) {
+    return false;
+  }
+  setNimiSessionState(current => ({
+    ...current,
+    connected: true,
+    viewKey: incomingViewKey ?? current.viewKey,
+    backups: options.backups,
+    backupsLoading: false,
+    backupsError: null,
+    ...(options.lastConfirmedBackupAt !== undefined
+      ? { lastConfirmedBackupAt: options.lastConfirmedBackupAt }
+      : {}),
+  }));
+  return true;
 }
 
 /**
@@ -181,7 +286,9 @@ export async function handleNimiScopeChange(
   context?: NimiScopeChangeContext,
 ): Promise<void> {
   if (!scope) {
-    if (isTransientScopeLoss(context)) {
+    if (context?.reason === 'revoked') {
+      handleNimiRevoked();
+    } else if (isTransientScopeLoss(context)) {
       handleTransientNimiDisconnect();
     } else {
       clearNimiPrivateCacheOnSignOut();
@@ -189,9 +296,14 @@ export async function handleNimiScopeChange(
     return;
   }
 
+  const resolvedViewKey = resolveActiveNimiViewKey(
+    scope,
+    getActiveNimiShell(),
+    viewKey,
+  );
   const prev = currentState;
-  const switchedAccount =
-    prev.viewKey !== null && viewKey !== null && prev.viewKey !== viewKey;
+  const viewKeyChanged = prev.viewKey !== resolvedViewKey;
+  const switchedAccount = prev.viewKey !== null && viewKeyChanged;
 
   if (switchedAccount) {
     nimiActiveTasks.abortAll();
@@ -202,18 +314,23 @@ export async function handleNimiScopeChange(
   setNimiSessionState(current => ({
     ...current,
     connected: true,
-    viewKey,
-    backups: switchedAccount ? [] : current.backups,
+    viewKey: resolvedViewKey,
+    revocationLocked: false,
+    backups: viewKeyChanged ? [] : current.backups,
     backupsLoading: true,
     backupsError: null,
-    lastConfirmedBackupAt: switchedAccount
+    lastConfirmedBackupAt: viewKeyChanged
       ? null
       : current.lastConfirmedBackupAt,
   }));
 
   try {
     const backups = await listNimiBackupsPassive(scope);
-    if (epoch !== latestScopeEpoch || scope.signal.aborted) {
+    if (
+      epoch !== latestScopeEpoch ||
+      scope.signal.aborted ||
+      currentState.viewKey !== resolvedViewKey
+    ) {
       return;
     }
     setNimiSessionState(current => ({
@@ -223,7 +340,11 @@ export async function handleNimiScopeChange(
       backupsError: null,
     }));
   } catch (error) {
-    if (epoch !== latestScopeEpoch || scope.signal.aborted) {
+    if (
+      epoch !== latestScopeEpoch ||
+      scope.signal.aborted ||
+      currentState.viewKey !== resolvedViewKey
+    ) {
       return;
     }
     setNimiSessionState(current => ({
