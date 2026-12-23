@@ -8,10 +8,10 @@ carriers:
 locales:
   en:
     display_name: Actual Budget
-    summary: Local-first personal finance and envelope budgeting powered by SQLite WASM, with on-demand Nimi Runtime AI insights, receipt OCR, and Nimi PC backup archives.
+    summary: Give each spending category a budget and check what remains. Try a sample ledger in your browser before starting your own.
   zh:
     display_name: Actual 预算记账
-    summary: 基于本地 SQLite WASM 的信封预算法与个人财务管理工具，按需集成 Nimi Runtime AI 消费洞察、票据识别与 Nimi PC 托管备份归档。
+    summary: 按类别分配每月预算，查看各项支出和余额。先在浏览器里试用示例账本，再创建自己的账本。
 surface_tone: auto
 access_mode: guest-preview
 public_slug: actual
@@ -54,6 +54,73 @@ local_development:
     command: pnpm run dev:web
     local_port: 4414
 metadata:
+  storefront:
+    schema_version: 2
+    default_locale: en
+    primary_genre: lifestyle
+    tag_ids:
+      - local-first
+    brand:
+      accent_color: "#6844C9"
+      surface_tone: vivid
+    locales:
+      en:
+        tagline: Plan the month, then follow the money
+        highlights:
+          - id: ledger-tip
+            title: Work with sample accounts
+            description: Follow a payment from the account register to its budget category before entering your own figures.
+            showcase_id: ledger
+      zh:
+        tagline: 从月度预算查到每一笔支出
+        highlights:
+          - id: ledger-tip
+            title: 用示例账户练习
+            description: 先用示例账本对照账户付款记录和预算分类，熟悉记账方法后再输入自己的数据。
+            showcase_id: ledger
+    media:
+      capsule_wide:
+        default: assets/storefront/wide.png
+        alt:
+          en: Actual Budget beside a chart and a gold coin on a purple background
+          zh: 紫色背景上的 Actual Budget 标志、柱状图和金币
+      hero_banner:
+        default: assets/storefront/wide.png
+        alt:
+          en: Actual Budget beside a chart and a gold coin on a purple background
+          zh: 紫色背景上的 Actual Budget 标志、柱状图和金币
+        focal_point:
+          x: 0.5
+          y: 0.5
+      showcase:
+        - id: budget
+          kind: poster
+          target_carrier: hosted-web
+          is_fictional_sample: true
+          default: assets/storefront/budget.png
+          title:
+            en: Review the month
+            zh: 查看月度预算
+          caption:
+            en: Compare the amount set aside for each category with what you spent. Negative balances show where spending went over budget.
+            zh: 对照各类别的预算和实际支出，余额为负时就能看出哪一项超支了。
+          alt:
+            en: The sample Bluebird Fund budget lists food, clothing and other expenses alongside their remaining balances.
+            zh: 示例账本 Bluebird Fund 列出食品、衣物等项目的预算和余额。
+        - id: ledger
+          kind: poster
+          target_carrier: hosted-web
+          is_fictional_sample: true
+          default: assets/storefront/ledger.png
+          title:
+            en: Check individual payments
+            zh: 核对账户流水
+          caption:
+            en: Open a checking account to see dates, payees and notes. Use a category or tag to find related entries.
+            zh: 打开支票账户，查看日期、收款方和备注。按类别或标签查找相关记录。
+          alt:
+            en: Sample checking account with dated transactions, color-coded tags, categories and amounts
+            zh: 示例支票账户中的交易日期、彩色标签、分类和金额
   release_notes: NIMI_RELEASE_NOTES.md
   icon: assets/icon.png
   homepage_url: https://github.com/nimiplatform/actual
