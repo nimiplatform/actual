@@ -5,7 +5,7 @@
   "description": "A local-first personal finance system",
   "homepage": "https://github.com/actualbudget/actual/",
   "bugs": {
-    "url": "https://github.com/actualbudget/actual/issues/"
+    "url": "https://github.com/nimiplatform/nimi/issues"
   },
   "license": "MIT",
   "repository": {

@@ -15,4 +15,4 @@ Budget analysis, receipt processing and PC backups require a Nimi connection. Re
 
 ## Help and source
 
-[Get help](https://github.com/nimiplatform/actual/issues) · [Nimi adaptation](https://github.com/nimiplatform/actual) · [Upstream project](https://github.com/actualbudget/actual)
+[Get help](https://github.com/nimiplatform/nimi/issues) · [Nimi adaptation](https://github.com/nimiplatform/actual) · [Upstream project](https://github.com/actualbudget/actual)

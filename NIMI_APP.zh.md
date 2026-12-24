@@ -15,4 +15,4 @@
 
 ## 帮助与源码
 
-[反馈问题](https://github.com/nimiplatform/actual/issues) · [Nimi 适配源码](https://github.com/nimiplatform/actual) · [上游项目](https://github.com/actualbudget/actual)
+[反馈问题](https://github.com/nimiplatform/nimi/issues) · [Nimi 适配源码](https://github.com/nimiplatform/actual) · [上游项目](https://github.com/actualbudget/actual)

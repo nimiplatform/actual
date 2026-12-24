@@ -124,7 +124,7 @@ metadata:
   release_notes: NIMI_RELEASE_NOTES.md
   icon: assets/icon.png
   homepage_url: https://github.com/nimiplatform/actual
-  support_url: https://github.com/nimiplatform/actual/issues
+  support_url: https://github.com/nimiplatform/nimi/issues
 safety_profile:
   intended_audience: general
   content_descriptors: []
